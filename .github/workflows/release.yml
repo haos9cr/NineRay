@@ -1,0 +1,68 @@
+# Builds NineRay.exe with MSVC when a release is published on GitHub and
+# attaches it (plus a .sha256) to that release. NineRay's self-updater
+# downloads exactly these two assets.
+#
+# To release: GitHub -> Releases -> "Draft a new release" -> tag v1.2.0 -> Publish.
+# The version inside the exe is taken from the tag.
+name: Release build
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Version from the tag
+        if: github.event_name == 'release'
+        shell: pwsh
+        run: |
+          $v = "${{ github.event.release.tag_name }}".TrimStart('v')
+          $p = @($v.Split('.') | ForEach-Object { [int]($_ -replace '[^0-9].*$', '') }) + @(0, 0, 0)
+          $lines = @(
+            '// version.h - written by the release workflow from the tag.',
+            '#pragma once',
+            "#define NINERAY_VERSION `"$($p[0]).$($p[1]).$($p[2])`"",
+            "#define NINERAY_VERSION_RC $($p[0]),$($p[1]),$($p[2]),0",
+            "#define NINERAY_REPO `"${{ github.repository }}`""
+          )
+          Set-Content -Path src/version.h -Value $lines -Encoding ascii
+          Get-Content src/version.h
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash build/NineRay.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  NineRay.exe" | Set-Content -Path build/NineRay.exe.sha256 -Encoding ascii -NoNewline
+          Write-Host "SHA-256: $h"
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" build/NineRay.exe build/NineRay.exe.sha256 --clobber
+
+      - name: Keep the build (manual runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NineRay
+          path: |
+            build/NineRay.exe
+            build/NineRay.exe.sha256
