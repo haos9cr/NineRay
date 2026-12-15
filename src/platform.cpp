@@ -17,6 +17,8 @@
 #define SECURITY_WIN32
 #include <security.h>
 #include <secext.h>
+#include <taskschd.h>
+#include <oleauto.h>
 #include <algorithm>
 #include <cwctype>
 
@@ -28,6 +30,7 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4
@@ -381,56 +384,6 @@ bool isElevated() {
     return r;
 }
 
-bool runHidden(const std::wstring& cmdline, DWORD timeoutMs, DWORD* exitCode, std::string* output) {
-    SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
-    HANDLE rd = nullptr, wr = nullptr;
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-    if (output) {
-        if (!CreatePipe(&rd, &wr, &sa, 0)) return false;
-        SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
-        si.dwFlags |= STARTF_USESTDHANDLES;
-        si.hStdOutput = wr;
-        si.hStdError = wr;
-        si.hStdInput = nullptr;
-    }
-    PROCESS_INFORMATION pi = {};
-    std::wstring cmd = cmdline;   // CreateProcessW may modify the buffer
-    BOOL ok = CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, output ? TRUE : FALSE,
-                             CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-    if (wr) CloseHandle(wr);
-    if (!ok) { if (rd) CloseHandle(rd); return false; }
-    if (output) {
-        char buf[4096];
-        DWORD got = 0;
-        while (ReadFile(rd, buf, sizeof(buf), &got, nullptr) && got) {
-            if (output->size() < (1u << 20)) output->append(buf, got);
-        }
-        CloseHandle(rd);
-    }
-    DWORD w = WaitForSingleObject(pi.hProcess, timeoutMs);
-    if (w != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    if (exitCode) *exitCode = code;
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    return w == WAIT_OBJECT_0;
-}
-
-bool extractZip(const std::wstring& zip, const std::wstring& destDir) {
-    if (!ensureDir(destDir)) return false;
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring tar = join(sys, L"tar.exe");
-    if (!fileExists(tar)) return false;
-    std::wstring cmd = L"\"" + tar + L"\" -xf \"" + zip + L"\" -C \"" + destDir + L"\"";
-    DWORD code = 1;
-    return runHidden(cmd, 120000, &code) && code == 0;
-}
-
 static std::wstring xmlEsc(const std::wstring& s) {
     std::wstring o;
     for (wchar_t c : s) {
@@ -447,25 +400,51 @@ static std::wstring xmlEsc(const std::wstring& s) {
 
 static const wchar_t* kTaskName = L"NineRay";
 
+// Task Scheduler through its COM API (no schtasks.exe). The task runs NineRay at
+// logon with the highest rights the user has, so TUN works without a UAC prompt.
+static const GUID kClsidTaskScheduler = {0x0f87369f, 0xa4e5, 0x4cfc, {0xbd, 0x3e, 0x73, 0xe6, 0x15, 0x45, 0x72, 0xdd}};
+static const GUID kIidTaskService = {0x2faba4c7, 0x4da9, 0x4013, {0x96, 0x97, 0x20, 0xcc, 0x3f, 0xd4, 0x0f, 0x85}};
+
+static std::wstring hrText(HRESULT hr) {
+    wchar_t* msg = nullptr;
+    FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                   nullptr, (DWORD)hr, 0, (LPWSTR)&msg, 0, nullptr);
+    std::wstring s = msg ? msg : L"";
+    if (msg) LocalFree(msg);
+    while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r' || s.back() == L' ' || s.back() == L'.')) s.pop_back();
+    wchar_t code[32];
+    swprintf_s(code, L" (0x%08X)", (unsigned)hr);
+    return (s.empty() ? L"Task Scheduler error" : s) + code;
+}
+
 bool setAutostart(bool on, std::wstring& err) {
-    wchar_t sys[MAX_PATH];
-    GetSystemDirectoryW(sys, MAX_PATH);
-    std::wstring schtasks = L"\"" + join(sys, L"schtasks.exe") + L"\"";
-    DWORD code = 1;
-    if (!on) {
-        runHidden(schtasks + L" /Delete /TN \"" + kTaskName + L"\" /F", 15000, &code);
-        return true;   // a missing task is fine too
-    }
-    wchar_t user[512] = {};
-    ULONG ul = 512;
-    if (!GetUserNameExW(NameSamCompatible, user, &ul)) {
-        DWORD ul2 = 512;
-        GetUserNameW(user, &ul2);
-    }
+    HRESULT ci = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool ok = false;
+    ITaskService* svc = nullptr;
+    ITaskFolder* root = nullptr;
+    VARIANT empty;
+    VariantInit(&empty);
+    BSTR rootPath = SysAllocString(L"\\");
+    BSTR name = SysAllocString(kTaskName);
+    HRESULT hr = CoCreateInstance(kClsidTaskScheduler, nullptr, CLSCTX_INPROC_SERVER, kIidTaskService, (void**)&svc);
+    if (SUCCEEDED(hr)) hr = svc->Connect(empty, empty, empty, empty);
+    if (SUCCEEDED(hr)) hr = svc->GetFolder(rootPath, &root);
+    if (FAILED(hr)) {
+        err = hrText(hr);
+    } else if (!on) {
+        hr = root->DeleteTask(name, 0);
+        ok = SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);   // a missing task is fine too
+        if (!ok) err = hrText(hr);
+    } else {
+        wchar_t user[512] = {};
+        ULONG ul = 512;
+        if (!GetUserNameExW(NameSamCompatible, user, &ul)) {
+            DWORD ul2 = 512;
+            GetUserNameW(user, &ul2);
+        }
     std::wstring exe = exePath();
     std::wstring xml =
-        L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
-        L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
+                L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
         L"  <RegistrationInfo><Author>haos9cr</Author><Description>NineRay: start at logon</Description></RegistrationInfo>\r\n"
         L"  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>" + xmlEsc(user) + L"</UserId><Delay>PT3S</Delay></LogonTrigger></Triggers>\r\n"
         L"  <Principals><Principal id=\"Author\"><UserId>" + xmlEsc(user) + L"</UserId>"
@@ -489,23 +468,25 @@ bool setAutostart(bool on, std::wstring& err) {
         L"  <Actions Context=\"Author\"><Exec><Command>\"" + xmlEsc(exe) + L"\"</Command>"
         L"<Arguments>--autostart</Arguments><WorkingDirectory>" + xmlEsc(exeDir()) + L"</WorkingDirectory></Exec></Actions>\r\n"
         L"</Task>\r\n";
-    std::wstring path = join(tempDir(), L"autostart.xml");
-    std::string bytes("\xFF\xFE", 2);   // UTF-16 LE BOM
-    bytes.append((const char*)xml.data(), xml.size() * sizeof(wchar_t));
-    if (!writeFile(path, bytes)) { err = L"cannot write task file"; return false; }
-    std::string out;
-    bool ran = runHidden(schtasks + L" /Create /TN \"" + kTaskName + L"\" /XML \"" + path + L"\" /F", 20000, &code, &out);
-    DeleteFileW(path.c_str());
-    if (!ran || code != 0) {
-        // schtasks prints in the OEM code page
-        int n = MultiByteToWideChar(CP_OEMCP, 0, out.data(), (int)out.size(), nullptr, 0);
-        std::wstring w((size_t)std::max(n, 0), L'\0');
-        if (n > 0) MultiByteToWideChar(CP_OEMCP, 0, out.data(), (int)out.size(), &w[0], n);
-        while (!w.empty() && (w.back() == L'\n' || w.back() == L'\r' || w.back() == L' ')) w.pop_back();
-        err = w.empty() ? L"schtasks failed" : w;
-        return false;
+        BSTR bxml = SysAllocStringLen(xml.data(), (UINT)xml.size());
+        VARIANT vuser;
+        VariantInit(&vuser);
+        vuser.vt = VT_BSTR;
+        vuser.bstrVal = SysAllocString(user);
+        IRegisteredTask* task = nullptr;
+        hr = root->RegisterTask(name, bxml, TASK_CREATE_OR_UPDATE, vuser, empty, TASK_LOGON_INTERACTIVE_TOKEN, empty, &task);
+        if (task) task->Release();
+        VariantClear(&vuser);
+        SysFreeString(bxml);
+        ok = SUCCEEDED(hr);
+        if (!ok) err = hrText(hr);
     }
-    return true;
+    if (root) root->Release();
+    if (svc) svc->Release();
+    SysFreeString(rootPath);
+    SysFreeString(name);
+    if (SUCCEEDED(ci)) CoUninitialize();
+    return ok;
 }
 
 void showInExplorer(const std::wstring& path) {

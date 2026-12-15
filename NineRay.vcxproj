@@ -72,6 +72,7 @@
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\platform.cpp" />
     <ClCompile Include="src\sysproxy.cpp" />
+    <ClCompile Include="src\unzip.cpp" />
     <ClCompile Include="src\links.cpp" />
     <ClCompile Include="src\rules.cpp" />
     <ClCompile Include="src\xrayconf.cpp" />

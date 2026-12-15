@@ -357,7 +357,7 @@ static bool updateXray(const UpdateJob& job, UpdateResult& res, Ctx& c, const st
     if (want.empty() || want != have) { res.error = L"Xray checksum mismatch"; return false; }
 
     std::wstring ex = plat::join(tmp, L"xray");
-    if (!plat::extractZip(zip, ex)) { res.error = L"cannot unpack Xray (tar.exe)"; return false; }
+    if (!plat::extractZip(zip, ex)) { res.error = L"cannot unpack Xray"; return false; }
     const wchar_t* need[] = { L"xray.exe", L"geoip.dat", L"geosite.dat" };
     for (const wchar_t* n : need) {
         std::wstring f = plat::findFile(ex, n);
@@ -395,7 +395,7 @@ static bool updateSingbox(const UpdateJob& job, UpdateResult& res, Ctx& c, const
     }
     if (plat::sha256File(zip) != sha) { res.error = L"sing-box checksum mismatch"; return false; }
     std::wstring ex = plat::join(tmp, L"sing-box");
-    if (!plat::extractZip(zip, ex)) { res.error = L"cannot unpack sing-box (tar.exe)"; return false; }
+    if (!plat::extractZip(zip, ex)) { res.error = L"cannot unpack sing-box"; return false; }
     std::wstring exe = plat::findFile(ex, L"sing-box.exe");
     if (exe.empty()) { res.error = L"sing-box archive: no sing-box.exe"; return false; }
     // libraries shipped next to the exe (e.g. libcronet.dll)

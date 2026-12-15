@@ -59,9 +59,7 @@ bool unprotect(const std::string& blob, std::string& plain);
 std::wstring clipboardText(HWND owner);
 bool isElevated();
 // Runs a command line without a window; optionally waits and collects output.
-bool runHidden(const std::wstring& cmdline, DWORD timeoutMs, DWORD* exitCode = nullptr,
-               std::string* output = nullptr);
-bool extractZip(const std::wstring& zip, const std::wstring& destDir);   // via Windows tar.exe
+bool extractZip(const std::wstring& zip, const std::wstring& destDir);   // own unzip (stored + deflate)
 
 // Autostart at logon via Task Scheduler, "run with highest privileges" (no UAC prompt).
 bool setAutostart(bool on, std::wstring& err);

@@ -12,6 +12,7 @@ add_executable(NineRay WIN32
     src/main.cpp
     src/platform.cpp
     src/sysproxy.cpp
+    src/unzip.cpp
     src/links.cpp
     src/rules.cpp
     src/xrayconf.cpp
@@ -23,7 +24,7 @@ add_executable(NineRay WIN32
 target_compile_definitions(NineRay PRIVATE UNICODE _UNICODE NOMINMAX)
 
 target_link_libraries(NineRay PRIVATE
-    d2d1 dwrite dwmapi iphlpapi winhttp wininet bcrypt crypt32 secur32
+    d2d1 dwrite dwmapi iphlpapi winhttp wininet oleaut32 bcrypt crypt32 secur32
     user32 gdi32 shell32 ole32 advapi32
 )
 
