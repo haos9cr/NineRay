@@ -3,7 +3,7 @@
 //
 // Same UI toolkit as VTFViewer: Windows 11 Mica across the whole window, title
 // bar merged with the toolbar, own caption buttons (snap layouts supported),
-// Fluent-style controls drawn with Direct2D, settings flyout, light/dark theme,
+// Fluent-style controls drawn with Direct2D, a settings page, light/dark theme,
 // English/Russian. Windows 10: same UI under the standard title bar.
 //
 // Servers are imported from vless:// links and can only be renamed, deleted or
@@ -60,6 +60,9 @@
 #include "core.h"
 #include "strings.h"
 
+#define NR_WIDEN2(x) L##x
+#define NR_WIDEN(x) NR_WIDEN2(x)
+
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -82,6 +85,7 @@ static const UINT WM_APP_TRAY = WM_APP + 1;
 static const UINT WM_APP_SHOW = WM_APP + 2;       // another instance asks us to show up
 static const wchar_t* kRegPath = L"Software\\haos9cr\\NineRay";
 static const wchar_t* kClassName = L"NineRayWindow";
+static const wchar_t* kProxyBackup = L"Software\\haos9cr\\NineRay\\ProxyBackup";
 static const int kIconId = 1, kIconOffId = 2;
 static const int kSocksPort = 10808;
 static const size_t kLogMax = 1500;
@@ -133,6 +137,7 @@ namespace glyph {
     static const wchar_t Rename = 0xE8AC, Delete = 0xE74D, Sync = 0xE895, Log = 0xE8A5;
     static const wchar_t Globe = 0xE774, Edit = 0xE70F, Cancel = 0xE711, More = 0xE712;
     static const wchar_t ChevronDown = 0xE70D, Check = 0xE73E;
+    static const wchar_t Back = 0xE72B;
     static const wchar_t Min = 0xE921, Max = 0xE922, Restore = 0xE923, Close = 0xE8BB;
 }
 
@@ -143,10 +148,10 @@ enum ButtonId {
     BID_NONE = 0,
     BID_SETTINGS, BID_POWER, BID_ROUTE, BID_ROUTE_MORE, BID_MENU_ITEM, BID_PASTE,
     BID_PROFILE, BID_RENAME, BID_DELETE, BID_LOG, BID_LOG_CLOSE, BID_UPDATE,
-    BID_OPT,    // settings flyout option: index = option * 16 + value
+    BID_BACK, BID_TUN, BID_SET_TOGGLE, BID_SET_COMBO, BID_SET_ACTION,   // settings page: index = SetId / SetAction
 };
-enum Group { GRP_BAR = 0, GRP_MAIN, GRP_LIST, GRP_FLYOUT, GRP_MENU };
-enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT };
+enum Group { GRP_BAR = 0, GRP_MAIN, GRP_LIST, GRP_PAGE, GRP_MENU };
+enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING };
 enum EditTarget { EDIT_PROFILE = 0, EDIT_ROUTE };
 
 struct MenuItem {
@@ -166,9 +171,12 @@ struct Button {
     bool pill = false;          // small rounded text button
     bool danger = false;        // red filled (delete confirmation)
     bool dim = false;           // quiet icon (row actions)
+    bool filled = false;        // standard (filled) button
     Group group = GRP_BAR;
     int key() const { return (int)id * 4096 + index; }
 };
+
+struct PageRow { D2D1_RECT_F r; wchar_t icon; std::wstring title, desc; };   // settings page card
 
 enum ItemKind { SI_TEXT = 0, SI_LINE };
 struct Item {
@@ -180,8 +188,6 @@ struct Item {
     DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING;
 };
 
-// Settings options (BID_OPT index = opt * 16 + value)
-enum Opt { OPT_LANG = 0, OPT_THEME, OPT_AUTOSTART, OPT_CONNECT, OPT_AUTOUPD, OPT_IPV6, OPT_LEAK, OPT_ADS, OPT_TRAY };
 
 struct Profile {
     std::wstring name;
@@ -213,6 +219,9 @@ struct App {
     std::vector<std::wstring> userLists;
     bool autostart = false, connectOnStart = false, autoUpdate = true;
     bool ipv6 = true, leakProtect = true, blockAds = false, closeToTray = true;
+    bool tun = true, fakeip = false, mux = false, logToFile = false;
+    int fragment = 0, mtuIdx = 0, stack = 0, dnsRemote = 0, dnsDirect = 0;
+    int hy2Up = 0, hy2Down = 0, hy2Hop = 1, logLevel = 0;   // indexes into the choice tables
 
     // D2D / DWrite
     ID2D1Factory* d2d = nullptr;
@@ -222,9 +231,10 @@ struct App {
     ID2D1SolidColorBrush* brush = nullptr;
     IDWriteTextFormat *fText = nullptr, *fSmall = nullptr, *fTrim = nullptr, *fStrong = nullptr;
     IDWriteTextFormat *fHead = nullptr, *fTitle = nullptr, *fIcon = nullptr, *fIconSm = nullptr;
-    IDWriteTextFormat *fBigIcon = nullptr, *fMono = nullptr;
+    IDWriteTextFormat *fBigIcon = nullptr, *fMono = nullptr, *fPage = nullptr, *fSmallTrim = nullptr;
     IDWriteInlineObject* ellipsis = nullptr;
     IDWriteInlineObject* ellipsisMono = nullptr;
+    IDWriteInlineObject* ellipsisSmall = nullptr;
 
     // servers
     std::vector<Profile> profiles;
@@ -281,12 +291,18 @@ struct App {
     std::vector<Button> buttons;
     std::vector<D2D1_RECT_F> segs;
     D2D1_RECT_F capRect[3] = {};
-    D2D1_RECT_F card{}, listRect{}, flyout{}, infoText{};
+    D2D1_RECT_F card{}, listRect{}, infoText{}, pageRect{};
     D2D1_POINT_2F powerC{};
     float powerR = 40;
     float listScroll = 0, listContentH = 0;
-    std::vector<Item> flyItems;
-    bool settingsOpen = false;
+    bool settingsOpen = false;   // the settings page is shown
+    float pageScroll = 0, pageContentH = 0;
+    std::vector<Item> pageItems;
+    std::vector<PageRow> pageRows;
+    int menuSetting = -1;
+    HANDLE logFile = INVALID_HANDLE_VALUE;
+    int logFileDay = -1;
+    bool sysProxy = false;       // our system proxy is set
     D2D1_RECT_F routeCombo{};
     float routeLabelY = 0;
     int menu = MENU_NONE;
@@ -623,7 +639,9 @@ static void paintSpinner(D2D1_POINT_2F c, float r, float width, const D2D1_COLOR
 // ---------------------------------------------------------------------------
 // Toasts, log
 // ---------------------------------------------------------------------------
+static void writeLogFile(const std::wstring& line);
 static void showToast(const std::wstring& s, bool error = false) {
+    if (error) writeLogFile(L"--- " + s);
     g.toast = s;
     g.toastError = error;
     if (g.hwnd) SetTimer(g.hwnd, TIMER_TOAST, error ? 6000 : 3500, nullptr);
@@ -640,7 +658,64 @@ static std::wstring redact(std::string s) {
     return plat::fromUtf8(s);
 }
 
+// --- log file (%APPDATA%\NineRay\logs\NineRay-YYYY-MM-DD.log, lines already masked) ---
+static std::wstring logsDir() {
+    std::wstring d = plat::join(plat::dataDir(), L"logs");
+    plat::ensureDir(d);
+    return d;
+}
+
+static void closeLogFile() {
+    if (g.logFile != INVALID_HANDLE_VALUE) CloseHandle(g.logFile);
+    g.logFile = INVALID_HANDLE_VALUE;
+    g.logFileDay = -1;
+}
+
+static void openLogFile() {
+    if (!g.logToFile) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    if (g.logFile != INVALID_HANDLE_VALUE && g.logFileDay == st.wDay) return;
+    closeLogFile();
+    wchar_t name[64];
+    swprintf_s(name, L"NineRay-%04u-%02u-%02u.log", st.wYear, st.wMonth, st.wDay);
+    g.logFile = CreateFileW(plat::join(logsDir(), name).c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (g.logFile != INVALID_HANDLE_VALUE) g.logFileDay = st.wDay;
+}
+
+static void writeLogFile(const std::wstring& line) {
+    if (!g.logToFile) return;
+    openLogFile();   // also rolls over at midnight
+    if (g.logFile == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char ts[32];
+    snprintf(ts, sizeof(ts), "%02u:%02u:%02u.%03u  ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    std::string out = ts + plat::toUtf8(line) + "\r\n";
+    DWORD wr = 0;
+    WriteFile(g.logFile, out.data(), (DWORD)out.size(), &wr, nullptr);
+}
+
+// Old logs and reports: keep two weeks.
+static void pruneLogs() {
+    WIN32_FIND_DATAW fd;
+    std::wstring dir = logsDir();
+    HANDLE h = FindFirstFileW(plat::join(dir, L"*.*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    uint64_t cut = (((uint64_t)now.dwHighDateTime << 32) | now.dwLowDateTime) - 14ULL * 24 * 3600 * 10000000ULL;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        uint64_t t = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        if (t < cut) DeleteFileW(plat::join(dir, fd.cFileName).c_str());
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
 static void addLog(const std::wstring& line) {
+    writeLogFile(line);
     g.log.push_back(line);
     while (g.log.size() > kLogMax) g.log.pop_front();
     if (g.logScroll > 0) g.logScroll += 1;   // keep the view still while reading history
@@ -797,59 +872,286 @@ static Button& addPill(float xRight, float y, ButtonId id, wchar_t icon, const s
 
 static bool isBusy() { return g.conn == CS_PREPARING || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING || g.conn == CS_STOPPING; }
 
-static void layoutFlyout(const D2D1_RECT_F& anchor) {
-    auto& items = g.flyItems;
-    items.clear();
-    const float fw = 430, pad = 16, rowH = 40, sh = 30;
-    float right = std::min(anchor.right + 4, g.W - 8);
-    float left = std::max(8.0f, right - fw);
-    float top = g.rowH + 2;
-    float x0 = left + pad, x1 = right - pad;
-    float y = top + 14;
+// ---------------------------------------------------------------------------
+// Settings page (Windows 11 "Settings"/Photos style: sections of cards)
+// ---------------------------------------------------------------------------
+enum SetId {
+    SET_CONNECT_START = 0, SET_AUTOSTART, SET_CLOSE_TRAY, SET_AUTOUPD,
+    SET_DNS_REMOTE, SET_DNS_DIRECT, SET_FAKEIP, SET_IPV6, SET_LEAK, SET_ADS,
+    SET_FRAGMENT, SET_MUX, SET_HY2_UP, SET_HY2_DOWN, SET_HY2_HOP,
+    SET_TUN_STACK, SET_TUN_MTU, SET_LANG, SET_THEME, SET_LOGFILE, SET_LOGLEVEL, SET_COUNT
+};
+enum SetAction { SA_REPORT = 1, SA_LOGDIR, SA_CHECKUPD };
 
-    addItem(items, SI_TEXT, D2D1::RectF(x0, y, x1, y + 24), tr(S_SETTINGS), g.fStrong, T.textPri);
-    y += 36;
+static const int kHy2Up[] = { 0, 10, 20, 50, 100, 200, 500 };
+static const int kHy2Down[] = { 0, 50, 100, 200, 300, 500, 1000 };
+static const int kHop[] = { 10, 30, 60, 120 };
+static const int kMtu[] = { 0, 1280, 1400, 1500, 9000 };
+template <class T, size_t N> static int countOf(const T (&)[N]) { return (int)N; }
 
-    struct Choice { const wchar_t* text; bool on; };
-    auto row = [&](int opt, int label, std::initializer_list<Choice> cs, float segW) {
-        addItem(items, SI_TEXT, D2D1::RectF(x0, y, x1 - segW - 8, y + rowH), tr(label), g.fTrim, T.textPri);
-        float sy = y + (rowH - sh) / 2;
-        float sx = x1 - segW;
-        g.segs.push_back(D2D1::RectF(sx, sy, x1, sy + sh));
-        float cw = (segW - 6) / (float)cs.size();
-        float x = sx + 3;
-        int v = 0;
-        for (const Choice& c : cs) {
-            Button& b = pushButton(D2D1::RectF(x, sy + 3, x + cw, sy + sh - 3), BID_OPT, GRP_FLYOUT);
-            b.index = opt * 16 + v; b.text = c.text; b.seg = true; b.active = c.on;
-            x += cw; ++v;
+
+static int getSetting(int id) {
+    switch (id) {
+        case SET_CONNECT_START: return g.connectOnStart;
+        case SET_AUTOSTART:     return g.autostart;
+        case SET_CLOSE_TRAY:    return g.closeToTray;
+        case SET_AUTOUPD:       return g.autoUpdate;
+        case SET_DNS_REMOTE:    return g.dnsRemote;
+        case SET_DNS_DIRECT:    return g.dnsDirect;
+        case SET_FAKEIP:        return g.fakeip;
+        case SET_IPV6:          return g.ipv6;
+        case SET_LEAK:          return g.leakProtect;
+        case SET_ADS:           return g.blockAds;
+        case SET_FRAGMENT:      return g.fragment;
+        case SET_MUX:           return g.mux;
+        case SET_HY2_UP:        return g.hy2Up;
+        case SET_HY2_DOWN:      return g.hy2Down;
+        case SET_HY2_HOP:       return g.hy2Hop;
+        case SET_TUN_STACK:     return g.stack;
+        case SET_TUN_MTU:       return g.mtuIdx;
+        case SET_LANG:          return g.lang;
+        case SET_THEME:         return g.themeMode;
+        case SET_LOGFILE:       return g.logToFile;
+        case SET_LOGLEVEL:      return g.logLevel;
+    }
+    return 0;
+}
+
+static std::vector<std::wstring> choices(int id) {
+    std::vector<std::wstring> c;
+    switch (id) {
+        case SET_DNS_REMOTE: c = { L"Cloudflare", L"Google", L"Quad9", L"AdGuard" }; break;
+        case SET_DNS_DIRECT: c = { tr(DNS_YANDEX), L"Cloudflare (DoH)", L"Google (DoH)", L"AdGuard (DoH)" }; break;
+        case SET_FRAGMENT:   c = { tr(C_FRAG_OFF), tr(C_FRAG_SERVER), tr(C_FRAG_ALL) }; break;
+        case SET_HY2_UP:     for (int v : kHy2Up) c.push_back(v ? trf(F_MBPS, v) : std::wstring(tr(C_AUTO))); break;
+        case SET_HY2_DOWN:   for (int v : kHy2Down) c.push_back(v ? trf(F_MBPS, v) : std::wstring(tr(C_AUTO))); break;
+        case SET_HY2_HOP:    for (int v : kHop) c.push_back(trf(F_SECONDS, v)); break;
+        case SET_TUN_STACK:  c = { L"mixed", L"system", L"gvisor" }; break;
+        case SET_TUN_MTU:    for (int v : kMtu) c.push_back(v ? std::to_wstring(v) : std::wstring(tr(C_AUTO))); break;
+        case SET_LANG:       c = { L"English", L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439" }; break;
+        case SET_THEME:      c = { tr(L_THEME_SYSTEM), tr(L_THEME_LIGHT), tr(L_THEME_DARK) }; break;
+        case SET_LOGLEVEL:   c = { tr(C_LOG_WARN), tr(C_LOG_INFO), tr(C_LOG_DEBUG) }; break;
+    }
+    return c;
+}
+
+static void reconnect();
+static void openLogFile();
+static void closeLogFile();
+static void updateTray();
+static void drawButton(const Button& b);
+static void drawItems(const std::vector<Item>& items);
+
+static void setSetting(int id, int v) {
+    if (getSetting(id) == v) return;
+    bool net = false;   // affects the core config: reconnect
+    switch (id) {
+        case SET_CONNECT_START: g.connectOnStart = v != 0; regSet(L"ConnectOnStart", v); break;
+        case SET_AUTOSTART: {
+            std::wstring err;
+            HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+            bool ok = plat::setAutostart(v != 0, err);
+            SetCursor(old);
+            if (ok) { g.autostart = v != 0; regSet(L"Autostart", v); }
+            else showToast(trf(F_AUTOSTART_ERR, err.c_str()), true);
+            break;
         }
-        y += rowH;
-    };
-    auto onOff = [&](int opt, int label, bool on) {
-        row(opt, label, { { tr(L_OFF), !on }, { tr(L_ON), on } }, 128);
-    };
-    row(OPT_LANG, S_LANGUAGE, { { L"English", g.lang == LANG_EN },
-                                { L"\u0420\u0443\u0441\u0441\u043A\u0438\u0439", g.lang == LANG_RU } }, 190);
-    row(OPT_THEME, S_THEME, { { tr(L_THEME_SYSTEM), g.themeMode == 0 }, { tr(L_THEME_LIGHT), g.themeMode == 1 },
-                              { tr(L_THEME_DARK), g.themeMode == 2 } }, 250);
-    onOff(OPT_AUTOSTART, S_AUTOSTART, g.autostart);
-    onOff(OPT_CONNECT, S_CONNECT_START, g.connectOnStart);
-    onOff(OPT_TRAY, S_CLOSE_TRAY, g.closeToTray);
-    onOff(OPT_AUTOUPD, S_AUTO_UPDATE, g.autoUpdate);
-    onOff(OPT_IPV6, S_IPV6, g.ipv6);
-    onOff(OPT_LEAK, S_LEAK, g.leakProtect);
-    onOff(OPT_ADS, S_ADS, g.blockAds);
+        case SET_CLOSE_TRAY: g.closeToTray = v != 0; regSet(L"CloseToTray", v); break;
+        case SET_AUTOUPD:    g.autoUpdate = v != 0; regSet(L"AutoUpdate", v); break;
+        case SET_DNS_REMOTE: g.dnsRemote = v; regSet(L"DnsRemote", v); net = true; break;
+        case SET_DNS_DIRECT: g.dnsDirect = v; regSet(L"DnsDirect", v); net = true; break;
+        case SET_FAKEIP:     g.fakeip = v != 0; regSet(L"FakeIP", v); net = true; break;
+        case SET_IPV6:       g.ipv6 = v != 0; regSet(L"IPv6", v); net = true; break;
+        case SET_LEAK:       g.leakProtect = v != 0; regSet(L"LeakProtect", v); net = true; break;
+        case SET_ADS:        g.blockAds = v != 0; regSet(L"BlockAds", v); net = true; break;
+        case SET_FRAGMENT:   g.fragment = v; regSet(L"Fragment", v); net = true; break;
+        case SET_MUX:        g.mux = v != 0; regSet(L"Mux", v); net = true; break;
+        case SET_HY2_UP:     g.hy2Up = v; regSet(L"Hy2Up", v); net = true; break;
+        case SET_HY2_DOWN:   g.hy2Down = v; regSet(L"Hy2Down", v); net = true; break;
+        case SET_HY2_HOP:    g.hy2Hop = v; regSet(L"Hy2Hop", v); net = true; break;
+        case SET_TUN_STACK:  g.stack = v; regSet(L"TunStack", v); net = true; break;
+        case SET_TUN_MTU:    g.mtuIdx = v; regSet(L"TunMtu", v); net = true; break;
+        case SET_LANG:       g.lang = v ? LANG_RU : LANG_EN; regSet(L"Language", (DWORD)g.lang); updateTray(); break;
+        case SET_THEME:      g.themeMode = v; regSet(L"Theme", (DWORD)v); applyTheme(); break;
+        case SET_LOGFILE:
+            g.logToFile = v != 0; regSet(L"LogToFile", v);
+            if (g.logToFile) openLogFile(); else closeLogFile();
+            break;
+        case SET_LOGLEVEL:   g.logLevel = v; regSet(L"LogLevel", v); net = true; break;
+    }
+    if (net) reconnect();
+    redraw();
+}
 
-    y += 8;
-    addItem(items, SI_LINE, D2D1::RectF(x0, y, x1, y + 1));
-    y += 10;
-    addItem(items, SI_TEXT, D2D1::RectF(x0, y, x1, y + 20), trf(F_LOCAL_PROXY, kSocksPort, kSocksPort + 1),
-            g.fTrim, T.textSec);
+static void layoutSettingsPage() {
+    g.pageRows.clear();
+    g.pageItems.clear();
+    const float W = g.W;
+    g.pageRect = D2D1::RectF(0, g.rowH, W, g.H);
+    const float colW = std::min(W - 48.0f, 900.0f);
+    const float x0 = (W - colW) / 2, x1 = x0 + colW;
+    float y = g.rowH + 4 - g.pageScroll;
+
+    addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0, y, x1, y + 44), tr(S_PAGE_TITLE), g.fPage, T.textPri);
+    y += 60;
+    auto section = [&](int title) {
+        y += 8;
+        addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0 + 2, y, x1, y + 24), tr(title), g.fStrong, T.textPri);
+        y += 32;
+    };
+    auto card = [&](wchar_t icon, const std::wstring& title, const std::wstring& desc) -> D2D1_RECT_F {
+        D2D1_RECT_F r = D2D1::RectF(x0, y, x1, y + 68);
+        g.pageRows.push_back({ r, icon, title, desc });
+        y += 72;
+        return r;
+    };
+    auto toggle = [&](int id, wchar_t icon, int title, int desc) {
+        D2D1_RECT_F r = card(icon, tr(title), tr(desc));
+        float cy = (r.top + r.bottom) / 2;
+        Button& b = pushButton(D2D1::RectF(r.right - 140, cy - 16, r.right - 10, cy + 16), BID_SET_TOGGLE, GRP_PAGE);
+        b.index = id; b.active = getSetting(id) != 0;
+    };
+    auto combo = [&](int id, wchar_t icon, int title, int desc) {
+        D2D1_RECT_F r = card(icon, tr(title), tr(desc));
+        float cy = (r.top + r.bottom) / 2;
+        std::vector<std::wstring> c = choices(id);
+        float w = 0;
+        for (auto& s : c) w = std::max(w, measureText(g.fText, s));
+        w = std::min(320.0f, std::max(150.0f, w + 56));
+        Button& b = pushButton(D2D1::RectF(r.right - 16 - w, cy - 16, r.right - 16, cy + 16), BID_SET_COMBO, GRP_PAGE);
+        int v = getSetting(id);
+        b.index = id; b.text = (v >= 0 && v < (int)c.size()) ? c[v] : L"";
+        b.active = g.menu == MENU_SETTING && g.menuSetting == id;
+    };
+    auto action = [&](int act, wchar_t icon, const std::wstring& title, const std::wstring& desc, const std::wstring& label) {
+        D2D1_RECT_F r = card(icon, title, desc);
+        float cy = (r.top + r.bottom) / 2;
+        float w = measureText(g.fText, label) + 36;
+        Button& b = pushButton(D2D1::RectF(r.right - 16 - w, cy - 16, r.right - 16, cy + 16), BID_SET_ACTION, GRP_PAGE);
+        b.index = act; b.text = label; b.filled = true;
+        b.enabled = !(act == SA_CHECKUPD && core::updating());
+    };
+
+    section(SEC_CONNECTION);
+    toggle(SET_CONNECT_START, 0xE768, S_CONNECT_START, D_CONNECT_START);
+    toggle(SET_AUTOSTART, 0xE770, S_AUTOSTART, D_AUTOSTART);
+    toggle(SET_CLOSE_TRAY, 0xE73F, S_CLOSE_TRAY, D_CLOSE_TRAY);
+    toggle(SET_AUTOUPD, 0xE895, S_AUTO_UPDATE, D_AUTO_UPDATE);
+    card(0xE968, tr(S_LOCAL_PROXY), trf(F_LOCAL_PROXY2, kSocksPort, kSocksPort + 1));
+
+    section(SEC_DNS);
+    combo(SET_DNS_REMOTE, 0xE774, S_DNS_REMOTE, D_DNS_REMOTE);
+    combo(SET_DNS_DIRECT, 0xE968, S_DNS_DIRECT, D_DNS_DIRECT);
+    toggle(SET_FAKEIP, 0xE71C, S_FAKEIP, D_FAKEIP);
+    toggle(SET_IPV6, 0xE839, S_IPV6, D_IPV6);
+    toggle(SET_LEAK, 0xEA18, S_LEAK, D_LEAK);
+    toggle(SET_ADS, 0xE711, S_ADS, D_ADS);
+
+    section(SEC_BYPASS);
+    combo(SET_FRAGMENT, 0xE8C6, S_FRAGMENT, D_FRAGMENT);
+    toggle(SET_MUX, 0xE8B1, S_MUX, D_MUX);
+    combo(SET_HY2_UP, 0xE898, S_HY2_UP, D_HY2_UP);
+    combo(SET_HY2_DOWN, 0xE896, S_HY2_DOWN, D_HY2_DOWN);
+    combo(SET_HY2_HOP, 0xE8EE, S_HY2_HOP, D_HY2_HOP);
+
+    section(SEC_TUN);
+    combo(SET_TUN_STACK, 0xE713, S_TUN_STACK, D_TUN_STACK);
+    combo(SET_TUN_MTU, 0xE9D9, S_TUN_MTU, D_TUN_MTU);
+
+    section(SEC_APP);
+    combo(SET_LANG, 0xE8D2, S_LANGUAGE, D_LANGUAGE);
+    combo(SET_THEME, 0xE790, S_THEME, D_THEME);
+
+    section(SEC_LOG);
+    toggle(SET_LOGFILE, 0xE8A5, S_LOG_FILE, D_LOG_FILE);
+    combo(SET_LOGLEVEL, 0xE9D9, S_LOG_LEVEL, D_LOG_LEVEL);
+    action(SA_REPORT, 0xE7BA, tr(S_REPORT), tr(D_REPORT), tr(L_SAVE));
+    action(SA_LOGDIR, 0xE838, tr(S_LOG_DIR), L"", tr(L_OPEN));
+
+    section(SEC_ABOUT);
+    {
+        std::wstring d = L"Xray " + (g.xrayVer.empty() ? std::wstring(tr(S_NOT_INSTALLED)) : plat::fromUtf8(g.xrayVer)) +
+                         L"   \u00B7   sing-box " + (g.sbVer.empty() ? std::wstring(tr(S_NOT_INSTALLED)) : plat::fromUtf8(g.sbVer));
+        if (!g.rulesDate.empty()) d += L"   \u00B7   " + trf(F_RULES_INFO, g.rulesDate.c_str());
+        action(SA_CHECKUPD, 0xE946, trf(F_ABOUT_TITLE, NINERAY_VERSION), d, tr(L_CHECK_UPD));
+    }
     y += 24;
-    addItem(items, SI_TEXT, D2D1::RectF(x0, y, x1, y + 20), trf(F_ABOUT, NINERAY_VERSION), g.fTrim, T.textTer);
-    y += 30;
-    g.flyout = D2D1::RectF(left, top, right, y);
+    g.pageContentH = y + g.pageScroll - g.rowH;
+}
+
+static void layoutSettingsPageClamped() {
+    layoutSettingsPage();
+    float maxScroll = std::max(0.0f, g.pageContentH - (g.H - g.rowH));
+    float s = std::max(0.0f, std::min(g.pageScroll, maxScroll));
+    if (s != g.pageScroll) {
+        g.pageScroll = s;
+        g.buttons.erase(std::remove_if(g.buttons.begin(), g.buttons.end(),
+                        [](const Button& b) { return b.group == GRP_PAGE; }), g.buttons.end());
+        layoutSettingsPage();
+    }
+}
+
+static void drawToggle(const D2D1_RECT_F& r, bool on, bool hot, bool pressed, bool showLabel) {
+    float cy = (r.top + r.bottom) / 2;
+    D2D1_RECT_F tr_ = D2D1::RectF(r.right - 6 - 40, cy - 10, r.right - 6, cy + 10);
+    if (on) {
+        D2D1_COLOR_F a = g.accent;
+        if (hot) a = D2D1::ColorF(std::min(1.0f, a.r + 0.05f), std::min(1.0f, a.g + 0.05f), std::min(1.0f, a.b + 0.05f));
+        fillRound(tr_, 10, a);
+    } else {
+        fillRound(tr_, 10, ink(hot ? 0.06f : 0.03f));
+        strokeRound(tr_, 10, ink(0.6f));
+    }
+    float kr = pressed ? 7.0f : hot ? 6.0f : 5.0f;
+    float kx = on ? tr_.right - 10 : tr_.left + 10;
+    g.brush->SetColor(on ? T.onAccent : ink(0.8f));
+    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, cy), kr, kr), g.brush);
+    if (showLabel)
+        drawText(on ? tr(L_ON2) : tr(L_OFF2), D2D1::RectF(r.left, r.top, tr_.left - 12, r.bottom), g.fText, T.textPri,
+                 DWRITE_TEXT_ALIGNMENT_TRAILING);
+}
+
+static void drawComboBox(const D2D1_RECT_F& c, const std::wstring& text, bool hot, bool pressed, bool open) {
+    fillRound(c, 4, ink(pressed ? 0.03f : (hot || open) ? 0.0837f : 0.0605f));
+    strokeRound(c, 4, ink(0.07f));
+    drawText(text, D2D1::RectF(c.left + 12, c.top, c.right - 34, c.bottom), g.fTrim, T.textPri);
+    drawGlyph(glyph::ChevronDown, D2D1::RectF(c.right - 30, c.top, c.right - 8, c.bottom), g.fIconSm, T.textSec);
+}
+
+static void paintSettingsPage() {
+    g.rt->PushAxisAlignedClip(g.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
+    drawItems(g.pageItems);
+    for (auto& row : g.pageRows) {
+        if (row.r.bottom < g.pageRect.top || row.r.top > g.pageRect.bottom) continue;
+        fillRound(row.r, 6, T.dark ? D2D1::ColorF(1, 1, 1, 0.045f) : D2D1::ColorF(1, 1, 1, 0.70f));
+        strokeRound(row.r, 6, ink(0.07f));
+        drawGlyph(row.icon, D2D1::RectF(row.r.left + 12, row.r.top, row.r.left + 52, row.r.bottom), g.fIcon, T.textPri);
+        float tx = row.r.left + 64, tr_ = row.r.right - 180;
+        for (auto& b : g.buttons)
+            if (b.group == GRP_PAGE && b.rect.top >= row.r.top && b.rect.bottom <= row.r.bottom) tr_ = std::min(tr_, b.rect.left - 16);
+        if (row.desc.empty()) {
+            drawText(row.title, D2D1::RectF(tx, row.r.top, tr_, row.r.bottom), g.fTrim, T.textPri);
+        } else {
+            drawText(row.title, D2D1::RectF(tx, row.r.top + 13, tr_, row.r.top + 34), g.fTrim, T.textPri);
+            drawText(row.desc, D2D1::RectF(tx, row.r.top + 34, tr_, row.r.top + 54), g.fSmallTrim, T.textSec);
+        }
+    }
+    for (auto& b : g.buttons) {
+        if (b.group != GRP_PAGE) continue;
+        bool hot = b.key() == g.hotKey && b.enabled;
+        bool pressed = hot && b.key() == g.pressedKey;
+        if (b.id == BID_SET_TOGGLE) drawToggle(b.rect, b.active, hot, pressed, true);
+        else if (b.id == BID_SET_COMBO) drawComboBox(b.rect, b.text, hot, pressed, b.active);
+        else drawButton(b);
+    }
+    g.rt->PopAxisAlignedClip();
+
+    float viewH = g.pageRect.bottom - g.pageRect.top;
+    if (g.pageContentH > viewH + 1) {
+        float thumbH = std::max(32.0f, viewH * viewH / g.pageContentH);
+        float ty = g.pageRect.top + (viewH - thumbH) * (g.pageScroll / (g.pageContentH - viewH));
+        fillRound(D2D1::RectF(g.W - 7, ty, g.W - 4, ty + thumbH), 1.5f, ink(0.35f));
+    }
 }
 
 static void layoutMenu() {
@@ -858,10 +1160,11 @@ static void layoutMenu() {
     float tw = 0;
     for (auto& it : g.menuItems) if (!it.sep) tw = std::max(tw, measureText(g.fText, it.text));
     const D2D1_RECT_F& a = g.menuAnchor;
-    float w = std::max(std::max(200.0f, g.menu == MENU_ROUTES ? a.right - a.left : 0.0f), std::min(tw + 64, 440.0f));
+    bool anchorWide = g.menu == MENU_ROUTES || g.menu == MENU_SETTING;
+    float w = std::max(std::max(200.0f, anchorWide ? a.right - a.left : 0.0f), std::min(tw + 64, 440.0f));
     float h = pad * 2;
     for (auto& it : g.menuItems) h += it.sep ? sepH : itemH;
-    float left = g.menu == MENU_ROUTES ? a.left : a.right - w;
+    float left = g.menu == MENU_ROUTES ? a.left : a.right - w;   // settings combos/actions: right-aligned
     float top = a.bottom + 4;
     if (top + h > g.H - 4 && a.top - 4 - h >= 4) top = a.top - 4 - h;   // no room below: open upwards
     left = std::max(8.0f, std::min(left, g.W - w - 8));
@@ -878,13 +1181,13 @@ static void layoutMenu() {
 }
 
 static void layout() {
-    g.buttons.clear(); g.segs.clear(); g.flyItems.clear();
+    g.buttons.clear(); g.segs.clear();
     RECT rc; GetClientRect(g.hwnd, &rc);
     g.W = toDip(rc.right - rc.left);
     g.H = toDip(rc.bottom - rc.top);
     const float W = g.W, H = g.H;
     g.rowH = g.customFrame ? 48.0f : 40.0f;
-    g.barH = 44;
+    g.barH = g.settingsOpen ? 0.0f : 44.0f;
     s_bh = 32;
 
     // --- caption buttons ---------------------------------------------------------
@@ -900,8 +1203,14 @@ static void layout() {
     // --- top bar -------------------------------------------------------------------
     float y = (g.rowH - s_bh) / 2;
     float xr = W - capW - 8;
-    Button& gear = addIconR(xr, y, BID_SETTINGS, glyph::Gear, tr(T_SETTINGS), g.settingsOpen);
-    D2D1_RECT_F gearRect = gear.rect;
+    if (g.settingsOpen) {
+        Button& back = pushButton(D2D1::RectF(6, y, 6 + iconW(), y + s_bh), BID_BACK);
+        back.icon = glyph::Back; back.tip = tr(T_BACK);
+        layoutSettingsPageClamped();
+        layoutMenu();
+        return;
+    }
+    addIconR(xr, y, BID_SETTINGS, glyph::Gear, tr(T_SETTINGS), false);
 
     // --- content column -------------------------------------------------------------
     const float colW = std::min(W - 32.0f, 560.0f);
@@ -921,6 +1230,10 @@ static void layout() {
         bool on = g.conn == CS_ON || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING || g.conn == CS_PREPARING;
         p.tip = on ? tr(T_POWER_OFF) : tr(T_POWER_ON);
         p.enabled = g.conn != CS_STOPPING;
+        // TUN switch in the card's corner (off = system proxy mode)
+        Button& t = pushButton(D2D1::RectF(x1 - 96, top + 8, x1 - 8, top + 40), BID_TUN, GRP_MAIN);
+        t.active = g.tun;
+        t.tip = g.tun ? std::wstring(tr(T_TUN_ON)) : trf(T_TUN_OFF, kSocksPort + 1);
     }
     y = top + cardH + 18;
 
@@ -988,8 +1301,6 @@ static void layout() {
     g.infoText = D2D1::RectF(16, H - g.barH, std::max(16.0f, br - 12), H);
 
     // --- settings flyout (last: on top for hit testing) ---------------------------------
-    g.flyout = D2D1::RectF(0, 0, 0, 0);
-    if (g.settingsOpen) layoutFlyout(gearRect);
     layoutMenu();
 }
 
@@ -1020,6 +1331,12 @@ static void drawButton(const Button& b) {
         }
         return;
     }
+    if (b.filled) {
+        fillRound(b.rect, rad, ink(pressed ? 0.03f : hot ? 0.0837f : 0.0605f));
+        strokeRound(b.rect, rad, ink(0.07f));
+        drawText(b.text, b.rect, g.fText, b.enabled ? T.textPri : T.textDis, DWRITE_TEXT_ALIGNMENT_CENTER);
+        return;
+    }
     if (b.seg) {
         if (b.active)      fillRound(b.rect, rad, ink(0.0837f));
         else if (pressed)  fillRound(b.rect, rad, ink(0.03f));
@@ -1046,14 +1363,6 @@ static void drawButton(const Button& b) {
     }
 }
 
-static void drawSegsIn(const D2D1_RECT_F& area) {
-    for (auto& s : g.segs) {
-        if (s.top < area.top - 0.5f || s.bottom > area.bottom + 0.5f) continue;
-        if (s.left < area.left - 0.5f || s.right > area.right + 0.5f) continue;
-        fillRound(s, 6, ink(0.04f));
-        strokeRound(s, 6, ink(0.06f));
-    }
-}
 
 static void drawItems(const std::vector<Item>& items) {
     for (auto& it : items) {
@@ -1091,9 +1400,10 @@ static void paintTopBar() {
     D2D1_COLOR_F c = g.active ? T.textPri : T.textTer;
     float cy = g.rowH / 2;
     bool on = g.conn == CS_ON;
+    float ox = g.settingsOpen ? 46.0f : 0.0f;   // room for the back button
     g.brush->SetColor(on ? g.accent : ink(0.35f));
-    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(22, cy), 5, 5), g.brush);
-    drawText(L"NineRay", D2D1::RectF(36, 0, 200, g.rowH), g.fStrong, c);
+    g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(22 + ox, cy), 5, 5), g.brush);
+    drawText(L"NineRay", D2D1::RectF(36 + ox, 0, 200 + ox, g.rowH), g.fStrong, c);
     paintCaptionButtons();
 }
 
@@ -1110,6 +1420,13 @@ static const Profile* activeProf() {
 
 static void paintCard() {
     drawCard(g.card, 8, 0.6f);
+    for (auto& b : g.buttons) {   // TUN switch
+        if (b.id != BID_TUN) continue;
+        bool hot = b.key() == g.hotKey, pressed = hot && b.key() == g.pressedKey;
+        drawText(tr(S_TUN), D2D1::RectF(b.rect.left, b.rect.top, b.rect.right - 54, b.rect.bottom), g.fStrong,
+                 b.active ? T.textPri : T.textTer, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        drawToggle(D2D1::RectF(b.rect.right - 52, b.rect.top, b.rect.right, b.rect.bottom), b.active, hot, pressed, false);
+    }
     const Button* pb = nullptr;
     for (auto& b : g.buttons) if (b.id == BID_POWER) pb = &b;
     bool hot = pb && pb->key() == g.hotKey && pb->enabled;
@@ -1159,6 +1476,7 @@ static void paintCard() {
     const Profile* p = activeProf();
     if (g.conn == CS_ON) {
         sub = (p ? p->name + L"   \u00B7   " : L"") + uptimeString();
+        if (!g.tun) sub += L"   \u00B7   " + std::wstring(tr(S_MODE_PROXY));
         if (g.haveCounters)
             sub += L"   \u00B7   \u2193 " + rateString(g.rateIn) + L"   \u2191 " + rateString(g.rateOut);
     } else if (g.conn == CS_OFF && !g.lastError.empty()) {
@@ -1202,7 +1520,7 @@ static void paintRouting() {
         drawGlyph(glyph::ChevronDown, D2D1::RectF(c.right - 30, c.top, c.right - 8, c.bottom), g.fIconSm, T.textSec);
     }
     for (auto& b : g.buttons) {
-        if (b.group != GRP_MAIN || b.id == BID_POWER || b.id == BID_ROUTE || b.id == BID_NONE) continue;
+        if (b.group != GRP_MAIN || b.id == BID_POWER || b.id == BID_ROUTE || b.id == BID_TUN || b.id == BID_NONE) continue;
         if (b.id == BID_ROUTE_MORE) {   // filled square button next to the combo
             bool hot = b.key() == g.hotKey, pressed = hot && b.key() == g.pressedKey;
             fillRound(b.rect, 4, ink(pressed ? 0.03f : (hot || b.active) ? 0.0837f : 0.0605f));
@@ -1339,14 +1657,6 @@ static void paintBottomBar() {
     drawText(infoString(), g.infoText, g.fTrim, T.textTer);
 }
 
-static void paintFlyout() {
-    if (!hasRect(g.flyout)) return;
-    drawShadow(g.flyout, 8);
-    drawCard(g.flyout, 8, 0.99f);
-    drawSegsIn(g.flyout);
-    drawItems(g.flyItems);
-    for (auto& b : g.buttons) if (b.group == GRP_FLYOUT) drawButton(b);
-}
 
 static void paintMenu() {
     if (g.menu == MENU_NONE || !hasRect(g.menuRect)) return;
@@ -1369,7 +1679,7 @@ static void paintMenu() {
         if (it.danger) fillRound(b.rect, 4, D2D1::ColorF(T.danger.r, T.danger.g, T.danger.b, hot ? 0.9f : 0.8f));
         else if (hot) fillRound(b.rect, 4, ink(pressed ? 0.04f : 0.0605f));
         float tx = b.rect.left + 12;
-        if (g.menu == MENU_ROUTES) {
+        if (g.menu == MENU_ROUTES || g.menu == MENU_SETTING) {
             if (it.check) {
                 fillRound(D2D1::RectF(b.rect.left + 2, b.rect.top + 10, b.rect.left + 5, b.rect.bottom - 10), 1.5f, g.accent);
                 drawGlyph(glyph::Check, D2D1::RectF(b.rect.left + 8, b.rect.top, b.rect.left + 30, b.rect.bottom), g.fIconSm, T.textPri);
@@ -1402,7 +1712,6 @@ static void paintTooltip() {
     if (!g.showTip || !g.hotKey || g.pressedKey) return;
     const Button* b = findButton(g.hotKey);
     if (!b || b->tip.empty()) return;
-    if (g.settingsOpen && b->group != GRP_FLYOUT) return;
     if (g.menu != MENU_NONE) return;
     std::vector<std::wstring> lines;
     size_t start = 0;
@@ -1439,14 +1748,18 @@ static void paint() {
     if (!g.customFrame) {
         fillRect(D2D1::RectF(0, g.rowH - 1, g.W, g.rowH), ink(0.06f));
     }
-    fillRect(D2D1::RectF(0, g.H - g.barH, g.W, g.H - g.barH + 1), ink(0.05f));
-    paintCard();
-    paintRouting();
-    if (g.logOn) paintLog(); else paintList();
-    paintTopBar();
-    paintBottomBar();
+    if (g.settingsOpen) {
+        paintSettingsPage();
+        paintTopBar();
+    } else {
+        fillRect(D2D1::RectF(0, g.H - g.barH, g.W, g.H - g.barH + 1), ink(0.05f));
+        paintCard();
+        paintRouting();
+        if (g.logOn) paintLog(); else paintList();
+        paintTopBar();
+        paintBottomBar();
+    }
     paintToast();
-    paintFlyout();
     paintMenu();
     paintTooltip();
 
@@ -1577,48 +1890,69 @@ static bool coreReady(int engine, std::vector<std::string>& srs) {
 }
 
 // Starts the core for the active server. Returns false on an immediate error.
+static netopts::Opts netOpts() {
+    netopts::Opts o;
+    o.tun = g.tun;
+    o.ipv6 = g.ipv6;
+    o.leakProtect = g.leakProtect;
+    o.blockAds = g.blockAds;
+    o.fakeip = g.fakeip;
+    o.mux = g.mux;
+    o.fragment = g.fragment;
+    o.mtu = kMtu[std::max(0, std::min(g.mtuIdx, countOf(kMtu) - 1))];
+    o.stack = g.stack;
+    o.dnsRemote = g.dnsRemote;
+    o.dnsDirect = g.dnsDirect;
+    o.hy2Up = kHy2Up[std::max(0, std::min(g.hy2Up, countOf(kHy2Up) - 1))];
+    o.hy2Down = kHy2Down[std::max(0, std::min(g.hy2Down, countOf(kHy2Down) - 1))];
+    o.hy2Hop = kHop[std::max(0, std::min(g.hy2Hop, countOf(kHop) - 1))];
+    o.logLevel = g.logLevel;
+    o.socksPort = kSocksPort;
+    return o;
+}
+
+// The core config for a server. 'secrets' lists what must never reach a log.
+static bool buildConfig(const Profile* p, int& engine, std::string& cfg, std::vector<std::string>& secrets, std::string& perr) {
+    engine = engineOf(p);
+    rules::List L = loadList(false);
+    netopts::Opts n = netOpts();
+    secrets.clear();
+    if (p->kind == links::K_VLESS) {
+        links::Vless v;
+        if (!links::parse(p->link, v, perr)) return false;
+        xconf::Options o;
+        o.net = n;
+        o.outbound = links::outboundJson(v, n.ipv6 ? "UseIP" : "UseIPv4",
+                                         n.fragment >= netopts::FRAG_SERVER ? "frag" : nullptr, n.mux);
+        o.serverHost = v.host;
+        o.list = L;
+        cfg = xconf::build(o);
+        secrets = { v.uuid, v.host, v.pbk, v.sid };
+        return true;
+    }
+    if (p->kind == links::K_HY2) {
+        links::Hy2 h;
+        if (!links::parseHy2(p->link, h, perr)) return false;
+        sconf::Options o;
+        o.net = n;
+        o.outbound = links::hy2OutboundJson(h, n.hy2Up, n.hy2Down, n.hy2Hop);
+        o.serverHost = h.host;
+        o.srsDir = plat::toUtf8(core::srsDir());
+        o.list = L;
+        cfg = sconf::build(o);
+        secrets = { h.password, h.obfsPassword, h.host };
+        return true;
+    }
+    perr = "unsupported link";
+    return false;
+}
+
 static bool startCore() {
     const Profile* p = activeProf();
     if (!p) { g.wantOn = false; setConn(CS_OFF); showToast(tr(M_NEED_PROFILE)); return false; }
     std::string perr, cfg;
-    int engine = engineOf(p);
-    rules::List L = loadList(false);
-    g.redactList.clear();
-    bool ok = false;
-    if (p->kind == links::K_VLESS) {
-        links::Vless v;
-        ok = links::parse(p->link, v, perr);
-        if (ok) {
-            xconf::Options o;
-            o.ipv6 = g.ipv6;
-            o.leakProtect = g.leakProtect;
-            o.blockAds = g.blockAds;
-            o.socksPort = kSocksPort;
-            o.outbound = links::outboundJson(v, g.ipv6 ? "UseIP" : "UseIPv4");
-            o.serverHost = v.host;
-            o.list = L;
-            cfg = xconf::build(o);
-            g.redactList = { v.uuid, v.host };
-        }
-    } else if (p->kind == links::K_HY2) {
-        links::Hy2 h;
-        ok = links::parseHy2(p->link, h, perr);
-        if (ok) {
-            sconf::Options o;
-            o.ipv6 = g.ipv6;
-            o.leakProtect = g.leakProtect;
-            o.blockAds = g.blockAds;
-            o.socksPort = kSocksPort;
-            o.outbound = links::hy2OutboundJson(h);
-            o.serverHost = h.host;
-            o.srsDir = plat::toUtf8(core::srsDir());
-            o.list = L;
-            cfg = sconf::build(o);
-            g.redactList = { h.password, h.obfsPassword, h.host };
-        }
-    } else {
-        perr = "unsupported link";
-    }
+    int engine = 0;
+    bool ok = buildConfig(p, engine, cfg, g.redactList, perr);
     if (!ok) {
         g.wantOn = false;
         g.lastError = std::wstring(tr(S_INVALID)) + L": " + plat::fromUtf8(perr);
@@ -1687,6 +2021,10 @@ static void connect() {
 static void stopCore() {
     KillTimer(g.hwnd, TIMER_CONNECT);
     KillTimer(g.hwnd, TIMER_STATS);
+    if (g.sysProxy || plat::systemProxyPending(kProxyBackup)) {   // put the user's proxy settings back
+        plat::systemProxyRestore(kProxyBackup);
+        g.sysProxy = false;
+    }
     if (g.runner.running()) {
         int prev = g.conn;
         g.conn = CS_STOPPING;
@@ -1728,6 +2066,7 @@ static void onConnected() {
     g.haveCounters = false;
     g.statTick = 0;
     SetTimer(g.hwnd, TIMER_STATS, 1000, nullptr);
+    if (!g.tun) g.sysProxy = plat::systemProxyEnable(kSocksPort + 1, kProxyBackup);
     setConn(CS_ON);
 }
 
@@ -1751,6 +2090,7 @@ static void onCoreFailed(const std::wstring& why) {
         SetTimer(g.hwnd, TIMER_RETRY, 1500u * g.retries, nullptr);
     } else {
         g.wantOn = false;
+        if (g.sysProxy || plat::systemProxyPending(kProxyBackup)) { plat::systemProxyRestore(kProxyBackup); g.sysProxy = false; }
         setConn(CS_OFF);
         if (!IsWindowVisible(g.hwnd)) trayBalloon(std::wstring(tr(S_FAILED)) + L": " + g.lastError);
     }
@@ -1959,6 +2299,10 @@ static void openMenu(int kind, const D2D1_RECT_F& anchor) {
         if (!g.userLists.empty()) sep();
         std::wstring cur = userSel();
         for (size_t i = 0; i < g.userLists.size(); ++i) item(g.userLists[i], 100 + (int)i, b < 0 && g.userLists[i] == cur);
+    } else if (kind == MENU_SETTING) {
+        std::vector<std::wstring> c = choices(g.menuSetting);
+        int cur = getSetting(g.menuSetting);
+        for (size_t i = 0; i < c.size(); ++i) item(c[i], (int)i, (int)i == cur);
     } else {
         bool user = builtinSel() < 0;
         item(tr(MA_NEW), RA_NEW);
@@ -1993,6 +2337,7 @@ static void onMenuItem(int index) {
         return;
     }
     closeMenu();
+    if (kind == MENU_SETTING) { setSetting(g.menuSetting, it.value); return; }
     if (kind == MENU_ROUTES) {
         if (it.value < 3) selectRoute("b:" + std::to_string(it.value));
         else if (it.value - 100 < (int)g.userLists.size()) selectRoute("u:" + plat::toUtf8(g.userLists[it.value - 100]));
@@ -2006,29 +2351,6 @@ static void onMenuItem(int index) {
         case RA_DELETE: deleteList(); break;
         case RA_FOLDER: plat::openFolder(routingDir()); break;
     }
-}
-
-static void setOption(int opt, int v) {
-    switch (opt) {
-        case OPT_LANG: g.lang = v ? LANG_RU : LANG_EN; regSet(L"Language", (DWORD)g.lang); updateTray(); break;
-        case OPT_THEME: g.themeMode = v; regSet(L"Theme", (DWORD)v); applyTheme(); break;
-        case OPT_AUTOSTART: {
-            std::wstring err;
-            HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-            bool ok = plat::setAutostart(v != 0, err);
-            SetCursor(old);
-            if (ok) { g.autostart = v != 0; regSet(L"Autostart", g.autostart ? 1u : 0u); }
-            else showToast(trf(F_AUTOSTART_ERR, err.c_str()), true);
-            break;
-        }
-        case OPT_CONNECT: g.connectOnStart = v != 0; regSet(L"ConnectOnStart", v ? 1u : 0u); break;
-        case OPT_AUTOUPD: g.autoUpdate = v != 0; regSet(L"AutoUpdate", v ? 1u : 0u); break;
-        case OPT_IPV6:    if (g.ipv6 != (v != 0)) { g.ipv6 = v != 0; regSet(L"IPv6", v ? 1u : 0u); reconnect(); } break;
-        case OPT_LEAK:    if (g.leakProtect != (v != 0)) { g.leakProtect = v != 0; regSet(L"LeakProtect", v ? 1u : 0u); reconnect(); } break;
-        case OPT_ADS:     if (g.blockAds != (v != 0)) { g.blockAds = v != 0; regSet(L"BlockAds", v ? 1u : 0u); reconnect(); } break;
-        case OPT_TRAY:    g.closeToTray = v != 0; regSet(L"CloseToTray", v ? 1u : 0u); break;
-    }
-    redraw();
 }
 
 static void togglePower() {
@@ -2071,12 +2393,89 @@ static void showTrayMenu(int x, int y) {
     }
 }
 
-static void closeSettings() { if (g.settingsOpen) { g.settingsOpen = false; redraw(); } }
+// Everything needed to diagnose a problem, in one file, with secrets masked.
+static void saveReport() {
+    std::string r;
+    auto line = [&](const std::string& k, const std::string& v) { r += k + ": " + v + "\r\n"; };
+    auto num = [](int v) { return std::to_string(v); };
+    r += "NineRay diagnostic report\r\n=========================\r\n";
+    line("NineRay", NINERAY_VERSION);
+    line("Windows build", num((int)g.build));
+    line("Elevated", g.elevated ? "yes" : "no");
+    line("Xray", g.xrayVer.empty() ? "-" : g.xrayVer);
+    line("sing-box", g.sbVer.empty() ? "-" : g.sbVer);
+    line("Rule lists", plat::toUtf8(g.rulesDate));
+    r += "\r\n[settings]\r\n";
+    line("tun", num(g.tun)); line("ipv6", num(g.ipv6)); line("leakProtect", num(g.leakProtect));
+    line("blockAds", num(g.blockAds)); line("fakeip", num(g.fakeip)); line("mux", num(g.mux));
+    line("fragment", num(g.fragment)); line("mtu", num(kMtu[std::max(0, std::min(g.mtuIdx, countOf(kMtu) - 1))]));
+    line("stack", num(g.stack)); line("dnsRemote", netopts::remoteDns(netOpts()).ip);
+    line("dnsDirect", netopts::directDns(netOpts()).ip);
+    line("hy2", num(netOpts().hy2Up) + "/" + num(netOpts().hy2Down) + " Mbit/s, hop " + num(netOpts().hy2Hop) + " s");
+    line("logLevel", num(g.logLevel)); line("singboxConfigFile", num(g.sbViaFile));
+    line("routing", g.route);
+    line("state", num(g.conn) + (g.lastError.empty() ? "" : " / " + plat::toUtf8(g.lastError)));
+
+    const Profile* p = activeProf();
+    std::vector<std::string> secrets;
+    std::string cfg, perr;
+    int engine = 0;
+    if (p) {
+        line("server", plat::toUtf8(p->summary));
+        if (builtinSel() < 0) {
+            std::string list;
+            plat::readFile(listPath(userSel()), list);
+            r += "\r\n[routing list]\r\n" + list + "\r\n";
+        }
+        if (buildConfig(p, engine, cfg, secrets, perr)) {
+            for (auto& sec : secrets) {
+                if (sec.size() < 3) continue;
+                size_t pos = 0;
+                while ((pos = cfg.find(sec, pos)) != std::string::npos) { cfg.replace(pos, sec.size(), "***"); pos += 3; }
+            }
+            r += "\r\n[" + std::string(engine == core::ENG_SINGBOX ? "sing-box" : "xray") + " config, secrets masked]\r\n" + cfg + "\r\n";
+        } else {
+            line("config error", perr);
+        }
+    }
+    r += "\r\n[log]\r\n";
+    size_t from = g.log.size() > 600 ? g.log.size() - 600 : 0;
+    for (size_t i = from; i < g.log.size(); ++i) r += plat::toUtf8(g.log[i]) + "\r\n";
+
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    wchar_t name[64];
+    swprintf_s(name, L"report-%04u%02u%02u-%02u%02u%02u.txt", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    std::wstring path = plat::join(logsDir(), name);
+    if (plat::writeFile(path, "\xEF\xBB\xBF" + r)) {
+        showToast(tr(M_REPORT_SAVED));
+        plat::showInExplorer(path);
+    }
+}
+
+static void closeSettings() { if (g.settingsOpen) { g.settingsOpen = false; closeMenu(); redraw(); } }
+
 
 static void onButton(const Button& b) {
     if (b.group != GRP_LIST && g.confirmDel >= 0 && b.id != BID_DELETE) g.confirmDel = -1;
     switch (b.id) {
-        case BID_SETTINGS: g.settingsOpen = !g.settingsOpen; g.showTip = false; break;
+        case BID_SETTINGS: g.settingsOpen = true; g.pageScroll = 0; g.showTip = false; closeMenu(); endRename(true); break;
+        case BID_BACK:     closeSettings(); break;
+        case BID_TUN:
+            g.tun = !g.tun;
+            regSet(L"Tun", g.tun ? 1u : 0u);
+            reconnect();
+            break;
+        case BID_SET_TOGGLE: setSetting(b.index, getSetting(b.index) ? 0 : 1); break;
+        case BID_SET_COMBO:
+            if (g.menu == MENU_SETTING && g.menuSetting == b.index) closeMenu();
+            else { g.menuSetting = b.index; openMenu(MENU_SETTING, b.rect); }
+            break;
+        case BID_SET_ACTION:
+            if (b.index == SA_REPORT) saveReport();
+            else if (b.index == SA_LOGDIR) plat::openFolder(logsDir());
+            else if (b.index == SA_CHECKUPD) updateAll(true);
+            break;
         case BID_POWER:    togglePower(); break;
         case BID_ROUTE:
             if (g.menu == MENU_ROUTES) closeMenu(); else openMenu(MENU_ROUTES, b.rect);
@@ -2099,7 +2498,6 @@ static void onButton(const Button& b) {
         case BID_LOG:      g.logOn = !g.logOn; g.logScroll = 0; break;
         case BID_LOG_CLOSE: g.logOn = false; break;
         case BID_UPDATE:   updateAll(true); break;
-        case BID_OPT:      setOption(b.index / 16, b.index % 16); break;
         default: break;
     }
     redraw();
@@ -2109,13 +2507,12 @@ static void onButton(const Button& b) {
 // Input
 // ---------------------------------------------------------------------------
 static const Button* buttonAt(float x, float y) {
-    bool inFly = g.settingsOpen && hasRect(g.flyout) && ptIn(g.flyout, x, y);
     bool inMenu = g.menu != MENU_NONE && hasRect(g.menuRect) && ptIn(g.menuRect, x, y);
     for (auto it = g.buttons.rbegin(); it != g.buttons.rend(); ++it) {
         const Button& b = *it;
         if (b.id == BID_NONE || !ptIn(b.rect, x, y)) continue;
         if (inMenu && b.group != GRP_MENU) continue;
-        if (inFly && !inMenu && b.group != GRP_FLYOUT) continue;
+        if (b.group == GRP_PAGE && !ptIn(g.pageRect, x, y)) continue;
         if (b.group == GRP_LIST && !ptIn(g.listRect, x, y)) continue;
         if (b.id == BID_POWER) {   // round
             float dx = x - g.powerC.x, dy = y - g.powerC.y;
@@ -2170,6 +2567,11 @@ static bool editKey(WPARAM k) {
 
 static void onKey(WPARAM k) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (g.settingsOpen) {   // the settings page only knows Esc / F5
+        if (k == VK_ESCAPE) { if (g.menu != MENU_NONE) closeMenu(); else closeSettings(); }
+        else if (k == VK_F5) updateAll(true);
+        return;
+    }
     if (ctrl && k == 'V') { importClipboard(); return; }
     switch (k) {
         case VK_SPACE: case VK_RETURN: togglePower(); break;
@@ -2442,7 +2844,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
 
         case WM_NCLBUTTONDOWN:
-            closeSettings();
+            closeMenu();
             endRename(true);
             if (g.customFrame && (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE)) {
                 g.capPressed = (int)wp; redraw();
@@ -2480,7 +2882,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_ACTIVATE:
             g.active = LOWORD(wp) != WA_INACTIVE;
-            if (!g.active) { g.settingsOpen = false; endRename(true); closeMenu(); }
+            if (!g.active) { endRename(true); closeMenu(); }
             else checkListChanged();
             redraw();
             break;
@@ -2589,12 +2991,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!onField) endRename(true);
             }
             if (g.menu != MENU_NONE && !ptIn(g.menuRect, x, y)) {
-                bool own = b && ((g.menu == MENU_ROUTES && b->id == BID_ROUTE) || (g.menu == MENU_ROUTE_ACT && b->id == BID_ROUTE_MORE));
+                bool own = b && ((g.menu == MENU_ROUTES && b->id == BID_ROUTE) || (g.menu == MENU_ROUTE_ACT && b->id == BID_ROUTE_MORE) ||
+                                 (g.menu == MENU_SETTING && b->id == BID_SET_COMBO && b->index == g.menuSetting));
                 if (!own) { closeMenu(); return 0; }
-            }
-            if (g.settingsOpen && !ptIn(g.flyout, x, y) && !(b && b->id == BID_SETTINGS)) {
-                closeSettings();
-                return 0;
             }
             if (b) {
                 if (b->enabled) { g.pressedKey = b->key(); SetCapture(hwnd); redraw(); }
@@ -2646,8 +3045,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ScreenToClient(hwnd, &pt);
             float x = toDip(pt.x), y = toDip(pt.y);
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
-            if (g.settingsOpen && ptIn(g.flyout, x, y)) return 0;
             if (g.menu != MENU_NONE) return 0;
+            if (g.settingsOpen) {
+                g.pageScroll = std::max(0.0f, g.pageScroll - delta / 120.0f * 72.0f);
+                redraw();
+                updateHover(x, y);
+                return 0;
+            }
             if (ptIn(g.listRect, x, y)) {
                 if (g.logOn) g.logScroll = std::max(0.0f, g.logScroll + delta / 120.0f * 3.0f);
                 else g.listScroll = std::max(0.0f, g.listScroll - delta / 120.0f * 62.0f);
@@ -2692,7 +3096,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return TRUE;
 
         case WM_ENDSESSION:
-            if (wp) { g.runner.stop(); removeTray(); }
+            if (wp) { g.runner.stop(); plat::systemProxyRestore(kProxyBackup); removeTray(); }
             return 0;
 
         case WM_CLOSE:
@@ -2829,6 +3233,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g.connectOnStart = regGet(L"ConnectOnStart", 0) != 0;
     g.autoUpdate = regGet(L"AutoUpdate", 1) != 0;
     g.ipv6 = regGet(L"IPv6", 1) != 0;
+    g.tun = regGet(L"Tun", 1) != 0;
+    g.fakeip = regGet(L"FakeIP", 0) != 0;
+    g.mux = regGet(L"Mux", 0) != 0;
+    g.logToFile = regGet(L"LogToFile", 0) != 0;
+    g.fragment = (int)std::min<DWORD>(regGet(L"Fragment", 0), 2);
+    g.mtuIdx = (int)std::min<DWORD>(regGet(L"TunMtu", 0), countOf(kMtu) - 1);
+    g.stack = (int)std::min<DWORD>(regGet(L"TunStack", 0), 2);
+    g.dnsRemote = (int)std::min<DWORD>(regGet(L"DnsRemote", 0), netopts::kRemoteDnsCount - 1);
+    g.dnsDirect = (int)std::min<DWORD>(regGet(L"DnsDirect", 0), netopts::kDirectDnsCount - 1);
+    g.hy2Up = (int)std::min<DWORD>(regGet(L"Hy2Up", 0), countOf(kHy2Up) - 1);
+    g.hy2Down = (int)std::min<DWORD>(regGet(L"Hy2Down", 0), countOf(kHy2Down) - 1);
+    g.hy2Hop = (int)std::min<DWORD>(regGet(L"Hy2Hop", 1), countOf(kHop) - 1);
+    g.logLevel = (int)std::min<DWORD>(regGet(L"LogLevel", 0), 2);
     g.leakProtect = regGet(L"LeakProtect", 1) != 0;
     g.blockAds = regGet(L"BlockAds", 0) != 0;
     g.closeToTray = regGet(L"CloseToTray", 1) != 0;
@@ -2854,15 +3271,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g.fIconSm  = makeFormat(iconFont, 11.0f);
     g.fBigIcon = makeFormat(iconFont, 30.0f);
     g.fMono    = makeFormat(monoFont, 11.5f);
+    g.fPage    = makeFormat(displayFont, 28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    g.fSmallTrim = makeFormat(uiFont, 12.0f);
     if (!g.fText || !g.fSmall || !g.fTrim || !g.fStrong || !g.fHead || !g.fTitle || !g.fIcon || !g.fIconSm ||
         !g.fBigIcon || !g.fMono) return 1;
     DWRITE_TRIMMING trim = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
     if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fTrim, &g.ellipsis))) g.fTrim->SetTrimming(&trim, g.ellipsis);
     if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fMono, &g.ellipsisMono))) g.fMono->SetTrimming(&trim, g.ellipsisMono);
+    if (!g.fPage || !g.fSmallTrim) return 1;
+    if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fSmallTrim, &g.ellipsisSmall))) g.fSmallTrim->SetTrimming(&trim, g.ellipsisSmall);
 
     loadProfiles();
     refreshCoreInfo();
     migrateOldRules();
+    if (plat::systemProxyPending(kProxyBackup)) plat::systemProxyRestore(kProxyBackup);   // left over from a crash
+    if (g.logToFile) { pruneLogs(); openLogFile(); writeLogFile(L"--- NineRay " NR_WIDEN(NINERAY_VERSION) L" started ---"); }
     scanLists();
     loadList(false);
     if (updatedLaunch) {   // the previous exe may take a moment to let go of its file
@@ -2940,6 +3363,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     SafeRelease(g.fText); SafeRelease(g.fSmall); SafeRelease(g.fTrim); SafeRelease(g.fStrong);
     SafeRelease(g.fHead); SafeRelease(g.fTitle); SafeRelease(g.fIcon); SafeRelease(g.fIconSm);
     SafeRelease(g.fBigIcon); SafeRelease(g.fMono); SafeRelease(g.ellipsis); SafeRelease(g.ellipsisMono);
+    SafeRelease(g.fPage); SafeRelease(g.fSmallTrim); SafeRelease(g.ellipsisSmall);
+    closeLogFile();
     SafeRelease(g.roundCap); SafeRelease(g.dwrite); SafeRelease(g.d2d);
     CoUninitialize();
     if (mutex) CloseHandle(mutex);

@@ -5,14 +5,12 @@
 #include <string>
 #include <vector>
 #include "rules.h"
+#include "netopts.h"
 
 namespace sconf {
 
 struct Options {
-    bool ipv6 = true;
-    bool leakProtect = true;   // strict_route: blocks DNS leaks via other interfaces
-    bool blockAds = false;
-    int socksPort = 10808;     // local mixed (SOCKS5/HTTP) proxy; HTTP also on +1
+    netopts::Opts net;
     std::string outbound;      // proxy outbound JSON (tag "proxy")
     std::string serverHost;
     std::string srsDir;        // folder with the .srs rule sets (UTF-8)

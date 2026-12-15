@@ -35,7 +35,8 @@ struct Hy2 {
 
 bool parseHy2(const std::string& link, Hy2& h, std::string& err);
 // sing-box outbound object (tag "proxy").
-std::string hy2OutboundJson(const Hy2& h);
+// upMbps/downMbps: both > 0 switches to Brutal congestion control; hopSec: port hopping interval.
+std::string hy2OutboundJson(const Hy2& h, int upMbps = 0, int downMbps = 0, int hopSec = 30);
 std::string summary(const Hy2& h);
 
 // Pulls every supported link out of pasted text (one per line or separated by
@@ -47,7 +48,8 @@ bool parse(const std::string& link, Vless& v, std::string& err);
 // Outbound object (tag "proxy") for the Xray config. 'domainStrategy' makes Xray
 // resolve the server name with its own DNS module (see xrayconf.cpp: the system
 // resolver would loop back into the tunnel).
-std::string outboundJson(const Vless& v, const char* domainStrategy = "UseIP");
+std::string outboundJson(const Vless& v, const char* domainStrategy = "UseIP",
+                         const char* dialerProxy = nullptr, bool mux = false);
 
 // True when 'host' is a literal IPv4/IPv6 address.
 bool isIpLiteral(const std::string& host);

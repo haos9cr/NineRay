@@ -508,6 +508,11 @@ bool setAutostart(bool on, std::wstring& err) {
     return true;
 }
 
+void showInExplorer(const std::wstring& path) {
+    std::wstring args = L"/select,\"" + path + L"\"";
+    ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
 void openInEditor(const std::wstring& path) {
     wchar_t win[MAX_PATH];
     GetWindowsDirectoryW(win, MAX_PATH);

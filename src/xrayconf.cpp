@@ -1,10 +1,14 @@
 // xrayconf.cpp - see xrayconf.h. Author: haos9cr. MIT License.
 //
-// Traffic path: Windows -> TUN adapter "NineRay" (Xray's own tun inbound,
+// Traffic path (TUN): Windows -> TUN adapter "NineRay" (Xray's own tun inbound;
 // routes and WFP leak filters set up by Xray) -> routing rules -> proxy / direct.
-// DNS: the TUN adapter's resolver (1.1.1.1) is captured on port 53 and answered
-// by Xray's DNS module; queries for proxied names go out as DoH through the
-// proxy, the rest to a domestic resolver directly (depends on the base).
+// Without TUN only the local SOCKS/HTTP inbounds exist (system proxy mode).
+//
+// DNS: the TUN adapter's resolver is captured on port 53 and answered by Xray's
+// DNS module. Everything is resolved by DoH through the server, except Russian
+// names, names the list sends direct and the server's own name, which use the
+// direct resolver (so a provider's DNS can't hand out block-page addresses).
+// With FakeIP, apps get addresses from 198.18.0.0/15 and routing works on names.
 //
 // Rule lists: "rf-geosite.dat" / "rf-geoip.dat" from runetfreedom/russia-v2ray-rules-dat
 // (all v2fly categories + ru-blocked etc.), next to xray.exe. geoip:ru / geoip:private
@@ -21,6 +25,7 @@ const wchar_t* const kTunName = L"NineRay";
 
 using links::jstr;
 using namespace rules;
+using namespace netopts;
 
 static bool startsWith(const std::string& s, const char* p) {
     size_t n = strlen(p);
@@ -61,92 +66,95 @@ static const char* outTag(int act) {
     return act == ACT_BLOCK ? "block" : act == ACT_DIRECT ? "direct" : "proxy";
 }
 
-static const char* kRemoteDns = "https://1.1.1.1/dns-query";
-static const char* kLocalDns = "77.88.8.8";
+static std::string dnsAddr(const DnsServer& d) {
+    return d.doh ? std::string("https://") + d.ip + "/dns-query" : std::string(d.ip);
+}
+
+static const char* kFragment = "{\"packets\":\"tlshello\",\"length\":\"100-200\",\"interval\":\"10-20\"}";
 
 std::string build(const Options& o) {
     const List& L = o.list;
-    const std::string sniff = "\"sniffing\":{\"enabled\":true,\"destOverride\":[\"http\",\"tls\",\"quic\"],\"routeOnly\":true}";
+    const Opts& n = o.net;
+    const char* ds = n.ipv6 ? "UseIP" : "UseIPv4";
+    const std::string sniff = n.fakeip
+        ? "\"sniffing\":{\"enabled\":true,\"destOverride\":[\"fakedns\",\"http\",\"tls\",\"quic\"],\"metadataOnly\":false,\"routeOnly\":false}"
+        : "\"sniffing\":{\"enabled\":true,\"destOverride\":[\"http\",\"tls\",\"quic\"],\"routeOnly\":true}";
 
     // names the user sends through the server / directly (for picking the resolver)
-    std::vector<std::string> proxyNames, directNames;
-    for (auto& r : L.rules) {
-        for (auto& d : r.domain) {
-            if (r.action == ACT_PROXY) proxyNames.push_back(mapDomain(d));
-            else if (r.action == ACT_DIRECT) directNames.push_back(mapDomain(d));
-        }
-    }
+    std::vector<std::string> directNames;
+    for (auto& r : L.rules)
+        if (r.action == ACT_DIRECT)
+            for (auto& d : r.domain) directNames.push_back(mapDomain(d));
 
     // --- DNS ------------------------------------------------------------------
+    const DnsServer& rem = remoteDns(n);
+    const DnsServer& dir = directDns(n);
+    std::string remote = dnsAddr(rem), direct = dnsAddr(dir);
     std::vector<std::string> servers;
-    auto server = [&](const char* addr, const std::vector<std::string>& domains) {
+    auto server = [&](const std::string& addr, const std::vector<std::string>& domains) {
         if (domains.empty()) return;
         servers.push_back("{\"address\":" + jstr(addr) + ",\"domains\":" + jarr(domains) + ",\"skipFallback\":true}");
     };
-    // The server's own name must never need the tunnel to resolve.
-    if (!o.serverHost.empty() && !links::isIpLiteral(o.serverHost))
-        server(kLocalDns, { "full:" + o.serverHost });
-    switch (L.base) {
-        case BASE_BLOCKED:
-            proxyNames.push_back("ext:rf-geosite.dat:ru-blocked");
-            server(kRemoteDns, proxyNames);
-            servers.push_back(jstr(kLocalDns));
-            break;
-        case BASE_DIRECT:
-            server(kRemoteDns, proxyNames);
-            servers.push_back(jstr(kLocalDns));
-            break;
-        case BASE_EXCEPT_RU:
-            directNames.push_back("ext:rf-geosite.dat:category-ru");
-            directNames.push_back("ext:rf-geosite.dat:ru-available-only-inside");
-            server(kLocalDns, directNames);
-            servers.push_back(jstr(kRemoteDns));
-            break;
-        default:
-            server(kLocalDns, directNames);
-            servers.push_back(jstr(kRemoteDns));
-            break;
+    std::vector<std::string> local = directNames;
+    if (!o.serverHost.empty() && !links::isIpLiteral(o.serverHost)) local.insert(local.begin(), "full:" + o.serverHost);
+    local.push_back("ext:rf-geosite.dat:category-ru");
+    local.push_back("ext:rf-geosite.dat:ru-available-only-inside");
+    if (n.fakeip) {   // Windows' "connected to the internet" check needs real answers
+        local.push_back("domain:msftconnecttest.com");
+        local.push_back("domain:msftncsi.com");
     }
-    std::string dns = "\"dns\":{\"tag\":\"dns-in\",\"queryStrategy\":" + jstr(o.ipv6 ? "UseIP" : "UseIPv4") + ",\"servers\":[";
+    server(direct, local);
+    if (n.fakeip) servers.push_back("\"fakedns\"");
+    servers.push_back(jstr(remote));
+    std::string dns = "\"dns\":{\"tag\":\"dns-in\",\"queryStrategy\":" + jstr(n.ipv6 ? "UseIP" : "UseIPv4") + ",\"servers\":[";
     for (size_t i = 0; i < servers.size(); ++i) { if (i) dns += ","; dns += servers[i]; }
     dns += "]}";
+    std::string fakedns = n.fakeip ? ",\"fakedns\":[{\"ipPool\":\"198.18.0.0/15\",\"poolSize\":65535}]" : "";
 
     // --- inbounds -------------------------------------------------------------
-    std::vector<std::string> gw = { "172.19.0.1/30" }, routes = { "0.0.0.0/0" };
-    if (o.ipv6) { gw.push_back("fdfe:dcba:9876::1/126"); routes.push_back("::/0"); }
-    std::string tun = "{\"tag\":\"tun-in\",\"protocol\":\"tun\",\"settings\":{\"name\":\"NineRay\",\"mtu\":1500,"
-                      "\"gateway\":" + jarr(gw) + ",\"dns\":[\"1.1.1.1\"],"
-                      "\"autoSystemRoutingTable\":" + jarr(routes) + ",\"autoOutboundsInterface\":\"auto\"";
-    if (o.leakProtect) tun += ",\"autoSystemWfpBlockLeak\":[\"dns\",\"misconfigtun\"]";
-    tun += "}," + sniff + "}";
-    std::string inbounds = "\"inbounds\":[" + tun;
-    if (o.socksPort > 0) {
-        inbounds += ",{\"tag\":\"socks-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(o.socksPort) +
-                    ",\"protocol\":\"socks\",\"settings\":{\"udp\":true}," + sniff + "}";
-        inbounds += ",{\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(o.socksPort + 1) +
-                    ",\"protocol\":\"http\",\"settings\":{}," + sniff + "}";
+    std::vector<std::string> inb;
+    if (n.tun) {
+        std::vector<std::string> gw = { "172.19.0.1/30" }, routes = { "0.0.0.0/0" };
+        if (n.ipv6) { gw.push_back("fdfe:dcba:9876::1/126"); routes.push_back("::/0"); }
+        std::string tun = "{\"tag\":\"tun-in\",\"protocol\":\"tun\",\"settings\":{\"name\":\"NineRay\",\"mtu\":" +
+                          std::to_string(n.mtu > 0 ? n.mtu : 1500) + ",\"gateway\":" + jarr(gw) + ",\"dns\":[\"1.1.1.1\"],"
+                          "\"autoSystemRoutingTable\":" + jarr(routes) + ",\"autoOutboundsInterface\":\"auto\"";
+        if (n.leakProtect) tun += ",\"autoSystemWfpBlockLeak\":[\"dns\",\"misconfigtun\"]";
+        tun += "}," + sniff + "}";
+        inb.push_back(tun);
     }
+    if (n.socksPort > 0) {
+        inb.push_back("{\"tag\":\"socks-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(n.socksPort) +
+                      ",\"protocol\":\"socks\",\"settings\":{\"udp\":true}," + sniff + "}");
+        inb.push_back("{\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(n.socksPort + 1) +
+                      ",\"protocol\":\"http\",\"settings\":{}," + sniff + "}");
+    }
+    std::string inbounds = "\"inbounds\":[";
+    for (size_t i = 0; i < inb.size(); ++i) { if (i) inbounds += ","; inbounds += inb[i]; }
     inbounds += "]";
 
     // --- outbounds --------------------------------------------------------------
+    std::string directSettings = "\"domainStrategy\":" + jstr(ds);
+    if (n.fragment == FRAG_ALL) directSettings += std::string(",\"fragment\":") + kFragment;
     std::string outbounds = "\"outbounds\":[" + o.outbound +
-        ",{\"tag\":\"direct\",\"protocol\":\"freedom\",\"settings\":{\"domainStrategy\":" +
-        jstr(o.ipv6 ? "UseIP" : "UseIPv4") + "}}"
-        ",{\"tag\":\"block\",\"protocol\":\"blackhole\"}"
-        ",{\"tag\":\"dns-out\",\"protocol\":\"dns\"}]";
+        ",{\"tag\":\"direct\",\"protocol\":\"freedom\",\"settings\":{" + directSettings + "}}";
+    if (n.fragment >= FRAG_SERVER)   // the proxy dials its server through this one (dialerProxy "frag")
+        outbounds += ",{\"tag\":\"frag\",\"protocol\":\"freedom\",\"settings\":{\"domainStrategy\":" + jstr(ds) +
+                     ",\"fragment\":" + kFragment + "}}";
+    outbounds += ",{\"tag\":\"block\",\"protocol\":\"blackhole\"},{\"tag\":\"dns-out\",\"protocol\":\"dns\"}]";
 
     // --- routing ------------------------------------------------------------------
     std::vector<std::string> rules;
     auto rule = [&](const std::string& match, const char* out) {
         rules.push_back("{" + match + ",\"outboundTag\":\"" + out + "\"}");
     };
-    rule("\"inboundTag\":[\"tun-in\"],\"port\":\"53\"", "dns-out");                 // system DNS -> Xray DNS
-    rule("\"inboundTag\":[\"dns-in\"],\"ip\":[\"1.1.1.1\",\"1.0.0.1\"]", "proxy");   // DoH through the server
+    if (n.tun) rule("\"inboundTag\":[\"tun-in\"],\"port\":\"53\"", "dns-out");        // system DNS -> Xray DNS
+    rule("\"inboundTag\":[\"dns-in\"],\"ip\":[" + jstr(rem.ip) + "]", "proxy");         // DoH through the server
     rule("\"inboundTag\":[\"dns-in\"]", "direct");
     rule("\"ip\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\",\"127.0.0.0/8\",\"169.254.0.0/16\","
          "\"100.64.0.0/10\",\"224.0.0.0/4\",\"255.255.255.255/32\",\"::1/128\",\"fc00::/7\",\"fe80::/10\",\"ff00::/8\"]",
          "direct");
-    if (o.blockAds) rule("\"domain\":[\"ext:rf-geosite.dat:category-ads-all\"]", "block");
+    if (n.blockAds) rule("\"domain\":[\"ext:rf-geosite.dat:category-ads-all\"]", "block");
 
     // User rules. In Xray every field of a rule must match, so a line with both
     // names and addresses becomes two rules (names OR addresses, AND the rest).
@@ -174,7 +182,8 @@ std::string build(const Options& o) {
     const char* fallback = "proxy";
     switch (L.base) {
         case BASE_BLOCKED:
-            rule("\"domain\":[\"ext:rf-geosite.dat:ru-blocked\"]", "proxy");
+            // blocked in Russia, plus YouTube (throttled rather than blocked, so not in the lists)
+            rule("\"domain\":[\"ext:rf-geosite.dat:ru-blocked\",\"ext:rf-geosite.dat:youtube\"]", "proxy");
             rule("\"ip\":[\"ext:rf-geoip.dat:ru-blocked\"]", "proxy");
             fallback = "direct";
             break;
@@ -194,7 +203,9 @@ std::string build(const Options& o) {
     for (size_t i = 0; i < rules.size(); ++i) { if (i) routing += ","; routing += rules[i]; }
     routing += "]}";
 
-    return "{\"log\":{\"loglevel\":\"warning\"}," + dns + "," + inbounds + "," + outbounds + "," + routing + "}";
+    static const char* levels[] = { "warning", "info", "debug" };
+    std::string log = std::string("\"log\":{\"loglevel\":\"") + levels[std::max(0, std::min(n.logLevel, 2))] + "\"}";
+    return "{" + log + "," + dns + fakedns + "," + inbounds + "," + outbounds + "," + routing + "}";
 }
 
 } // namespace xconf

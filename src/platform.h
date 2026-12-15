@@ -66,7 +66,14 @@ bool extractZip(const std::wstring& zip, const std::wstring& destDir);   // via 
 // Autostart at logon via Task Scheduler, "run with highest privileges" (no UAC prompt).
 bool setAutostart(bool on, std::wstring& err);
 
+// System (WinINet) proxy for the current user. enable() remembers the previous
+// settings in 'backupKey' (HKCU) so restore() works even after a crash.
+bool systemProxyEnable(int httpPort, const wchar_t* backupKey);
+void systemProxyRestore(const wchar_t* backupKey);
+bool systemProxyPending(const wchar_t* backupKey);   // a backup exists = ours is still set
+
 void openInEditor(const std::wstring& path);
+void showInExplorer(const std::wstring& path);
 void openFolder(const std::wstring& path);
 
 } // namespace plat

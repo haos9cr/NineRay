@@ -2,6 +2,8 @@
 //
 // Written for sing-box 1.12+ (typed DNS servers, rule actions; no legacy
 // inbound sniffing, dns/block outbounds or geosite/geoip databases).
+// DNS: DoH through the server for everything except Russian names, names the
+// list sends direct and the server's own name (direct resolver); optional FakeIP.
 #include "singconf.h"
 #include "links.h"
 #include <cctype>
@@ -12,6 +14,7 @@ namespace sconf {
 
 using links::jstr;
 using namespace rules;
+using namespace netopts;
 
 static bool startsWith(const std::string& s, const char* p) {
     size_t n = strlen(p);
@@ -62,10 +65,12 @@ static void splitDomains(const std::vector<std::string>& in, DomainPart& d) {
 
 std::vector<std::string> neededRuleSets(const List& l, bool blockAds) {
     std::vector<std::string> v;
+    // Russian names always go to the direct resolver
+    addUnique(v, "geosite-category-ru");
+    addUnique(v, "geosite-ru-available-only-inside");
     switch (l.base) {
-        case BASE_BLOCKED:   addUnique(v, "geosite-ru-blocked"); addUnique(v, "geoip-ru-blocked"); break;
-        case BASE_EXCEPT_RU: addUnique(v, "geosite-category-ru"); addUnique(v, "geosite-ru-available-only-inside");
-                             addUnique(v, "geoip-ru"); break;
+        case BASE_BLOCKED:   addUnique(v, "geosite-ru-blocked"); addUnique(v, "geosite-youtube"); addUnique(v, "geoip-ru-blocked"); break;
+        case BASE_EXCEPT_RU: addUnique(v, "geoip-ru"); break;
         default: break;
     }
     if (blockAds) addUnique(v, "geosite-category-ads-all");
@@ -76,20 +81,22 @@ std::vector<std::string> neededRuleSets(const List& l, bool blockAds) {
     return v;
 }
 
-static std::string actionJson(int act) {
-    if (act == ACT_BLOCK) return "\"action\":\"reject\"";
-    return std::string("\"action\":\"route\",\"outbound\":\"") + (act == ACT_DIRECT ? "direct" : "proxy") + "\"";
-}
-
 std::string build(const Options& o) {
     const List& L = o.list;
+    const Opts& n = o.net;
+    const bool fragDirect = n.fragment == FRAG_ALL;
+    auto actionJson = [&](int act) -> std::string {
+        if (act == ACT_BLOCK) return "\"action\":\"reject\"";
+        if (act == ACT_DIRECT)
+            return std::string("\"action\":\"route\",\"outbound\":\"direct\"") + (fragDirect ? ",\"tls_fragment\":true" : "");
+        return "\"action\":\"route\",\"outbound\":\"proxy\"";
+    };
     std::vector<std::string> routeRules, dnsRules;
 
     // --- user rules -> route rules -------------------------------------------------
     // A sing-box default rule ORs names with addresses and ANDs everything else,
     // but rule-sets are a separate "AND" field: keep each kind in its own rule.
-    std::vector<std::string> proxyPlain, directPlain;   // DNS: names per resolver
-    std::vector<std::string> proxySets, directSets;
+    std::vector<std::string> directPlain, directSets;   // names for the direct resolver
     for (auto& r : L.rules) {
         std::string cond;
         auto add = [&](const std::string& s) { if (!cond.empty()) cond += ","; cond += s; };
@@ -117,7 +124,7 @@ std::string build(const Options& o) {
                     names.push_back(p);
                 }
             }
-            // name OR path isn't expressible in one default rule: names win, paths get their own rule below
+            // name OR path isn't expressible in one default rule: names win
             if (!names.empty()) add("\"process_name\":" + jarr(names));
             else add("\"process_path\":" + jarr(paths));
         }
@@ -152,11 +159,9 @@ std::string build(const Options& o) {
         if (!ipSets.empty()) { emit("\"rule_set\":" + jarr(ipSets)); any = true; }
         if (!any) emit("");
 
-        if (r.action == ACT_PROXY || r.action == ACT_DIRECT) {
-            auto& plain = r.action == ACT_PROXY ? proxyPlain : directPlain;
-            auto& sets = r.action == ACT_PROXY ? proxySets : directSets;
-            if (!d.plainEmpty()) plain.push_back(d.plainJson());
-            for (auto& s : d.sets) addUnique(sets, s);
+        if (r.action == ACT_DIRECT) {
+            if (!d.plainEmpty()) directPlain.push_back(d.plainJson());
+            for (auto& s : d.sets) addUnique(directSets, s);
         }
     }
 
@@ -166,36 +171,42 @@ std::string build(const Options& o) {
     };
     if (!o.serverHost.empty() && !links::isIpLiteral(o.serverHost))
         dnsRule("\"domain\":[" + jstr(o.serverHost) + "]", "local");
-    const char* dnsFinal = "remote";
-    auto names = [&](const std::vector<std::string>& plain, std::vector<std::string> sets, const char* server,
-                     std::initializer_list<const char*> extraSets) {
-        for (auto& p : plain) dnsRule(p, server);
-        for (const char* s : extraSets) addUnique(sets, s);
-        if (!sets.empty()) dnsRule("\"rule_set\":" + jarr(sets), server);
-    };
-    switch (L.base) {
-        case BASE_BLOCKED:   names(proxyPlain, proxySets, "remote", { "geosite-ru-blocked" }); dnsFinal = "local"; break;
-        case BASE_DIRECT:    names(proxyPlain, proxySets, "remote", {}); dnsFinal = "local"; break;
-        case BASE_EXCEPT_RU: names(directPlain, directSets, "local", { "geosite-category-ru", "geosite-ru-available-only-inside" }); break;
-        default:             names(directPlain, directSets, "local", {}); break;
-    }
+    if (n.fakeip)   // Windows' "connected to the internet" check needs real answers
+        dnsRule("\"domain_suffix\":[\"msftconnecttest.com\",\"msftncsi.com\"]", "local");
+    for (auto& p : directPlain) dnsRule(p, "local");
+    addUnique(directSets, "geosite-category-ru");
+    addUnique(directSets, "geosite-ru-available-only-inside");
+    dnsRule("\"rule_set\":" + jarr(directSets), "local");
+    if (n.fakeip) dnsRule("\"query_type\":[\"A\",\"AAAA\"]", "fakeip");
+
+    const DnsServer& rem = remoteDns(n);
+    const DnsServer& dir = directDns(n);
     std::string dns = "\"dns\":{\"servers\":["
-        "{\"type\":\"https\",\"tag\":\"remote\",\"server\":\"1.1.1.1\",\"detour\":\"proxy\"},"
-        "{\"type\":\"udp\",\"tag\":\"local\",\"server\":\"77.88.8.8\"}],"
-        "\"rules\":[";
+        "{\"type\":\"https\",\"tag\":\"remote\",\"server\":" + jstr(rem.ip) + ",\"detour\":\"proxy\"},"
+        "{\"type\":\"" + std::string(dir.doh ? "https" : "udp") + "\",\"tag\":\"local\",\"server\":" + jstr(dir.ip) + "}";
+    if (n.fakeip) dns += ",{\"type\":\"fakeip\",\"tag\":\"fakeip\",\"inet4_range\":\"198.18.0.0/15\"}";
+    dns += "],\"rules\":[";
     for (size_t i = 0; i < dnsRules.size(); ++i) { if (i) dns += ","; dns += dnsRules[i]; }
-    dns += "],\"final\":\"" + std::string(dnsFinal) + "\",\"strategy\":\"" + (o.ipv6 ? "prefer_ipv4" : "ipv4_only") + "\"}";
+    dns += "],\"final\":\"remote\",\"strategy\":\"" + std::string(n.ipv6 ? "prefer_ipv4" : "ipv4_only") + "\"}";
 
     // --- inbounds ------------------------------------------------------------------------
-    std::vector<std::string> addr = { "172.19.0.1/30" };
-    if (o.ipv6) addr.push_back("fdfe:dcba:9876::1/126");
-    std::string inbounds = "\"inbounds\":[{\"type\":\"tun\",\"tag\":\"tun-in\",\"interface_name\":\"NineRay\","
-                           "\"address\":" + jarr(addr) + ",\"auto_route\":true,\"strict_route\":" +
-                           (o.leakProtect ? "true" : "false") + "}";
-    if (o.socksPort > 0) {
-        inbounds += ",{\"type\":\"mixed\",\"tag\":\"mixed-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(o.socksPort) + "}";
-        inbounds += ",{\"type\":\"http\",\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(o.socksPort + 1) + "}";
+    std::vector<std::string> inb;
+    if (n.tun) {
+        std::vector<std::string> addr = { "172.19.0.1/30" };
+        if (n.ipv6) addr.push_back("fdfe:dcba:9876::1/126");
+        static const char* stacks[] = { "mixed", "system", "gvisor" };
+        std::string t = "{\"type\":\"tun\",\"tag\":\"tun-in\",\"interface_name\":\"NineRay\",\"address\":" + jarr(addr) +
+                        ",\"auto_route\":true,\"strict_route\":" + (n.leakProtect ? "true" : "false") +
+                        ",\"stack\":\"" + stacks[std::max(0, std::min(n.stack, 2))] + "\"";
+        if (n.mtu > 0) t += ",\"mtu\":" + std::to_string(n.mtu);
+        inb.push_back(t + "}");
     }
+    if (n.socksPort > 0) {
+        inb.push_back("{\"type\":\"mixed\",\"tag\":\"mixed-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(n.socksPort) + "}");
+        inb.push_back("{\"type\":\"http\",\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(n.socksPort + 1) + "}");
+    }
+    std::string inbounds = "\"inbounds\":[";
+    for (size_t i = 0; i < inb.size(); ++i) { if (i) inbounds += ","; inbounds += inb[i]; }
     inbounds += "]";
 
     std::string outbounds = "\"outbounds\":[" + o.outbound + ",{\"type\":\"direct\",\"tag\":\"direct\"}]";
@@ -206,37 +217,41 @@ std::string build(const Options& o) {
     rr.push_back("{\"protocol\":\"dns\",\"action\":\"hijack-dns\"}");
     rr.push_back("{\"port\":[53],\"action\":\"hijack-dns\"}");
     rr.push_back("{\"ip_is_private\":true,\"action\":\"route\",\"outbound\":\"direct\"}");
-    if (o.blockAds) rr.push_back("{\"rule_set\":[\"geosite-category-ads-all\"],\"action\":\"reject\"}");
+    if (n.blockAds) rr.push_back("{\"rule_set\":[\"geosite-category-ads-all\"],\"action\":\"reject\"}");
     for (auto& r : routeRules) rr.push_back(r);
-    const char* fin = "proxy";
+    int fin = ACT_PROXY;
     switch (L.base) {
         case BASE_BLOCKED:
-            rr.push_back("{\"rule_set\":[\"geosite-ru-blocked\"]," + actionJson(ACT_PROXY) + "}");
+            // blocked in Russia, plus YouTube (throttled rather than blocked, so not in the lists)
+            rr.push_back("{\"rule_set\":[\"geosite-ru-blocked\",\"geosite-youtube\"]," + actionJson(ACT_PROXY) + "}");
             rr.push_back("{\"rule_set\":[\"geoip-ru-blocked\"]," + actionJson(ACT_PROXY) + "}");
-            fin = "direct";
+            fin = ACT_DIRECT;
             break;
         case BASE_EXCEPT_RU:
             rr.push_back("{\"rule_set\":[\"geosite-category-ru\",\"geosite-ru-available-only-inside\"]," + actionJson(ACT_DIRECT) + "}");
             rr.push_back("{\"rule_set\":[\"geoip-ru\"]," + actionJson(ACT_DIRECT) + "}");
             break;
-        case BASE_DIRECT: fin = "direct"; break;
+        case BASE_DIRECT: fin = ACT_DIRECT; break;
         default: break;
     }
-    if (L.finalAction == ACT_BLOCK) rr.push_back("{\"network\":[\"tcp\",\"udp\"],\"action\":\"reject\"}");
-    else if (L.finalAction >= 0) fin = L.finalAction == ACT_DIRECT ? "direct" : "proxy";
+    if (L.finalAction >= 0) fin = L.finalAction;
+    // the catch-all is a rule (not route.final) so direct traffic can carry route options
+    rr.push_back("{\"network\":[\"tcp\",\"udp\"]," + actionJson(fin) + "}");
 
     std::string sets;
-    for (auto& s : neededRuleSets(L, o.blockAds)) {
+    for (auto& s : neededRuleSets(L, n.blockAds)) {
         if (!sets.empty()) sets += ",";
         std::string path = o.srsDir + "\\" + s + ".srs";
         sets += "{\"type\":\"local\",\"tag\":" + jstr(s) + ",\"format\":\"binary\",\"path\":" + jstr(path) + "}";
     }
     std::string route = "\"route\":{\"rules\":[";
     for (size_t i = 0; i < rr.size(); ++i) { if (i) route += ","; route += rr[i]; }
-    route += "],\"rule_set\":[" + sets + "],\"final\":\"" + std::string(fin) +
+    route += "],\"rule_set\":[" + sets + "],\"final\":\"" + std::string(fin == ACT_DIRECT ? "direct" : "proxy") +
              "\",\"auto_detect_interface\":true,\"default_domain_resolver\":\"local\"}";
 
-    return "{\"log\":{\"level\":\"warn\",\"timestamp\":true}," + dns + "," + inbounds + "," + outbounds + "," + route + "}";
+    static const char* levels[] = { "warn", "info", "debug" };
+    std::string log = std::string("\"log\":{\"level\":\"") + levels[std::max(0, std::min(n.logLevel, 2))] + "\",\"timestamp\":true}";
+    return "{" + log + "," + dns + "," + inbounds + "," + outbounds + "," + route + "}";
 }
 
 } // namespace sconf

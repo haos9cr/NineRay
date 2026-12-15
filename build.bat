@@ -12,7 +12,7 @@ if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
 echo Compiling NineRay (Release, static CRT)...
 cl /nologo /std:c++17 /O2 /MT /EHsc /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX ^
    /Fe:build\NineRay.exe /Fo:build\ ^
-   src\main.cpp src\platform.cpp src\links.cpp src\rules.cpp src\xrayconf.cpp src\singconf.cpp src\core.cpp build\app.res ^
+   src\main.cpp src\platform.cpp src\sysproxy.cpp src\links.cpp src\rules.cpp src\xrayconf.cpp src\singconf.cpp src\core.cpp build\app.res ^
    /link /SUBSYSTEM:WINDOWS /MANIFEST:NO
 
 if %ERRORLEVEL% neq 0 (

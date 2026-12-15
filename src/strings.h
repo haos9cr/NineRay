@@ -103,6 +103,75 @@ enum StrId {
     L_ON,
     F_LOCAL_PROXY,
     F_ABOUT,
+    S_PAGE_TITLE,
+    T_BACK,
+    SEC_CONNECTION,
+    SEC_DNS,
+    SEC_BYPASS,
+    SEC_TUN,
+    SEC_APP,
+    SEC_LOG,
+    SEC_ABOUT,
+    D_CONNECT_START,
+    D_AUTOSTART,
+    D_CLOSE_TRAY,
+    D_AUTO_UPDATE,
+    S_DNS_REMOTE,
+    D_DNS_REMOTE,
+    S_DNS_DIRECT,
+    D_DNS_DIRECT,
+    S_FAKEIP,
+    D_FAKEIP,
+    D_IPV6,
+    D_LEAK,
+    D_ADS,
+    S_FRAGMENT,
+    D_FRAGMENT,
+    C_FRAG_OFF,
+    C_FRAG_SERVER,
+    C_FRAG_ALL,
+    S_MUX,
+    D_MUX,
+    S_HY2_UP,
+    D_HY2_UP,
+    S_HY2_DOWN,
+    D_HY2_DOWN,
+    S_HY2_HOP,
+    D_HY2_HOP,
+    C_AUTO,
+    F_MBPS,
+    F_SECONDS,
+    S_TUN_STACK,
+    D_TUN_STACK,
+    S_TUN_MTU,
+    D_TUN_MTU,
+    D_LANGUAGE,
+    D_THEME,
+    S_LOG_FILE,
+    D_LOG_FILE,
+    S_LOG_LEVEL,
+    D_LOG_LEVEL,
+    C_LOG_WARN,
+    C_LOG_INFO,
+    C_LOG_DEBUG,
+    S_REPORT,
+    D_REPORT,
+    L_SAVE,
+    S_LOG_DIR,
+    L_OPEN,
+    S_LOCAL_PROXY,
+    F_LOCAL_PROXY2,
+    L_CHECK_UPD,
+    F_ABOUT_TITLE,
+    S_NOT_INSTALLED,
+    M_REPORT_SAVED,
+    L_ON2,
+    L_OFF2,
+    S_TUN,
+    T_TUN_ON,
+    T_TUN_OFF,
+    S_MODE_PROXY,
+    DNS_YANDEX,
     TR_OPEN,
     TR_CONNECT,
     TR_DISCONNECT,
@@ -217,6 +286,75 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"On",   // L_ON
     L"Local proxy for apps: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  shell for Xray and sing-box  \u00B7  haos9cr",   // F_ABOUT
+    L"Settings",   // S_PAGE_TITLE
+    L"Back  (Esc)",   // T_BACK
+    L"Connection",   // SEC_CONNECTION
+    L"DNS and routing",   // SEC_DNS
+    L"Getting past blocking",   // SEC_BYPASS
+    L"TUN adapter",   // SEC_TUN
+    L"App",   // SEC_APP
+    L"Log and diagnostics",   // SEC_LOG
+    L"About",   // SEC_ABOUT
+    L"Turn the VPN on as soon as NineRay starts",   // D_CONNECT_START
+    L"No UAC prompt, straight to the notification area",   // D_AUTOSTART
+    L"NineRay keeps running in the notification area",   // D_CLOSE_TRAY
+    L"NineRay, cores and rule lists, once a day",   // D_AUTO_UPDATE
+    L"DNS for sites through the server",   // S_DNS_REMOTE
+    L"Encrypted (DoH), queries go through the server",   // D_DNS_REMOTE
+    L"DNS for direct sites",   // S_DNS_DIRECT
+    L"Russian sites and everything in [direct]",   // D_DNS_DIRECT
+    L"FakeIP",   // S_FAKEIP
+    L"Apps get placeholder addresses, routing goes strictly by name",   // D_FAKEIP
+    L"Send IPv6 traffic through the VPN too",   // D_IPV6
+    L"Blocks DNS queries that try to bypass the tunnel",   // D_LEAK
+    L"The category-ads-all list",   // D_ADS
+    L"TLS fragmentation",   // S_FRAGMENT
+    L"Splits the TLS handshake so DPI can't read the site name",   // D_FRAGMENT
+    L"Off",   // C_FRAG_OFF
+    L"Connection to the server",   // C_FRAG_SERVER
+    L"Server and direct sites",   // C_FRAG_ALL
+    L"Multiplexing (Mux)",   // S_MUX
+    L"Several connections in one. VLESS without Vision only",   // D_MUX
+    L"Hysteria2: upload speed",   // S_HY2_UP
+    L"Set both speeds to switch to Brutal; Auto uses BBR",   // D_HY2_UP
+    L"Hysteria2: download speed",   // S_HY2_DOWN
+    L"Your connection's real speed",   // D_HY2_DOWN
+    L"Hysteria2: port hopping",   // S_HY2_HOP
+    L"How often to switch ports when the server supports it",   // D_HY2_HOP
+    L"Auto",   // C_AUTO
+    L"%d Mbit/s",   // F_MBPS
+    L"%d s",   // F_SECONDS
+    L"Network stack",   // S_TUN_STACK
+    L"sing-box: try gvisor if some apps misbehave",   // D_TUN_STACK
+    L"MTU",   // S_TUN_MTU
+    L"A smaller value can help on networks with fragmentation problems",   // D_TUN_MTU
+    L"",   // D_LANGUAGE
+    L"",   // D_THEME
+    L"Write the log to a file",   // S_LOG_FILE
+    L"%APPDATA%\\NineRay\\logs; passwords and addresses are masked",   // D_LOG_FILE
+    L"Log detail",   // S_LOG_LEVEL
+    L"Choose Debug when hunting a problem",   // D_LOG_LEVEL
+    L"Warnings",   // C_LOG_WARN
+    L"Info",   // C_LOG_INFO
+    L"Debug",   // C_LOG_DEBUG
+    L"Diagnostic report",   // S_REPORT
+    L"Log, settings and the core config without passwords, in one file",   // D_REPORT
+    L"Save",   // L_SAVE
+    L"Log folder",   // S_LOG_DIR
+    L"Open",   // L_OPEN
+    L"Local proxy",   // S_LOCAL_PROXY
+    L"SOCKS5 127.0.0.1:%d, HTTP 127.0.0.1:%d",   // F_LOCAL_PROXY2
+    L"Check for updates",   // L_CHECK_UPD
+    L"NineRay %hs",   // F_ABOUT_TITLE
+    L"not installed",   // S_NOT_INSTALLED
+    L"Report saved",   // M_REPORT_SAVED
+    L"On",   // L_ON2
+    L"Off",   // L_OFF2
+    L"TUN",   // S_TUN
+    L"TUN on: all programs go through NineRay\nClick to switch to system proxy mode",   // T_TUN_ON
+    L"System proxy mode: browsers and apps that use\nthe Windows proxy (127.0.0.1:%d)\nClick to turn TUN on",   // T_TUN_OFF
+    L"system proxy",   // S_MODE_PROXY
+    L"Yandex (77.88.8.8)",   // DNS_YANDEX
     L"Open NineRay",   // TR_OPEN
     L"Connect",   // TR_CONNECT
     L"Disconnect",   // TR_DISCONNECT
@@ -328,6 +466,75 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0412\u043A\u043B",   // L_ON
     L"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u0440\u043E\u043A\u0441\u0438 \u0434\u043B\u044F \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u0434\u043B\u044F Xray \u0438 sing-box  \u00B7  haos9cr",   // F_ABOUT
+    L"\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B",   // S_PAGE_TITLE
+    L"\u041D\u0430\u0437\u0430\u0434  (Esc)",   // T_BACK
+    L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435",   // SEC_CONNECTION
+    L"DNS \u0438 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0446\u0438\u044F",   // SEC_DNS
+    L"\u041E\u0431\u0445\u043E\u0434 \u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u043E\u043A",   // SEC_BYPASS
+    L"TUN-\u0430\u0434\u0430\u043F\u0442\u0435\u0440",   // SEC_TUN
+    L"\u041F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u0435",   // SEC_APP
+    L"\u0416\u0443\u0440\u043D\u0430\u043B \u0438 \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0430",   // SEC_LOG
+    L"\u041E \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u0435",   // SEC_ABOUT
+    L"\u0421\u0440\u0430\u0437\u0443 \u0432\u043A\u043B\u044E\u0447\u0430\u0442\u044C VPN \u043F\u0440\u0438 \u0437\u0430\u043F\u0443\u0441\u043A\u0435 NineRay",   // D_CONNECT_START
+    L"\u0411\u0435\u0437 \u043E\u043A\u043D\u0430 UAC, \u0441\u0440\u0430\u0437\u0443 \u0432 \u043E\u0431\u043B\u0430\u0441\u0442\u044C \u0443\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u0439",   // D_AUTOSTART
+    L"NineRay \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0430\u0435\u0442 \u0440\u0430\u0431\u043E\u0442\u0430\u0442\u044C \u0432 \u043E\u0431\u043B\u0430\u0441\u0442\u0438 \u0443\u0432\u0435\u0434\u043E\u043C\u043B\u0435\u043D\u0438\u0439",   // D_CLOSE_TRAY
+    L"NineRay, \u044F\u0434\u0440\u0430 \u0438 \u0441\u043F\u0438\u0441\u043A\u0438, \u0440\u0430\u0437 \u0432 \u0441\u0443\u0442\u043A\u0438",   // D_AUTO_UPDATE
+    L"DNS \u0434\u043B\u044F \u0441\u0430\u0439\u0442\u043E\u0432 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440",   // S_DNS_REMOTE
+    L"\u0428\u0438\u0444\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 DoH, \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u0438\u0434\u0443\u0442 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440",   // D_DNS_REMOTE
+    L"DNS \u0434\u043B\u044F \u043F\u0440\u044F\u043C\u044B\u0445 \u0441\u0430\u0439\u0442\u043E\u0432",   // S_DNS_DIRECT
+    L"\u0420\u043E\u0441\u0441\u0438\u0439\u0441\u043A\u0438\u0435 \u0441\u0430\u0439\u0442\u044B \u0438 \u0432\u0441\u0451 \u0438\u0437 [direct]",   // D_DNS_DIRECT
+    L"FakeIP",   // S_FAKEIP
+    L"\u041F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u043F\u043E\u043B\u0443\u0447\u0430\u044E\u0442 \u043F\u043E\u0434\u0441\u0442\u0430\u0432\u043D\u044B\u0435 \u0430\u0434\u0440\u0435\u0441\u0430, \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0446\u0438\u044F \u0441\u0442\u0440\u043E\u0433\u043E \u043F\u043E \u0434\u043E\u043C\u0435\u043D\u0443",   // D_FAKEIP
+    L"\u041F\u0443\u0441\u043A\u0430\u0442\u044C IPv6-\u0442\u0440\u0430\u0444\u0438\u043A \u0442\u043E\u0436\u0435 \u0447\u0435\u0440\u0435\u0437 VPN",   // D_IPV6
+    L"\u0411\u043B\u043E\u043A\u0438\u0440\u0443\u0435\u0442 DNS-\u0437\u0430\u043F\u0440\u043E\u0441\u044B \u0432 \u043E\u0431\u0445\u043E\u0434 \u0442\u0443\u043D\u043D\u0435\u043B\u044F",   // D_LEAK
+    L"\u0421\u043F\u0438\u0441\u043E\u043A category-ads-all",   // D_ADS
+    L"\u0424\u0440\u0430\u0433\u043C\u0435\u043D\u0442\u0430\u0446\u0438\u044F TLS",   // S_FRAGMENT
+    L"\u0414\u0435\u043B\u0438\u0442 \u0440\u0443\u043A\u043E\u043F\u043E\u0436\u0430\u0442\u0438\u0435 TLS, \u0447\u0442\u043E\u0431\u044B DPI \u043D\u0435 \u043F\u0440\u043E\u0447\u0438\u0442\u0430\u043B \u0438\u043C\u044F \u0441\u0430\u0439\u0442\u0430",   // D_FRAGMENT
+    L"\u0412\u044B\u043A\u043B",   // C_FRAG_OFF
+    L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043A \u0441\u0435\u0440\u0432\u0435\u0440\u0443",   // C_FRAG_SERVER
+    L"\u0421\u0435\u0440\u0432\u0435\u0440 \u0438 \u043F\u0440\u044F\u043C\u044B\u0435 \u0441\u0430\u0439\u0442\u044B",   // C_FRAG_ALL
+    L"\u041C\u0443\u043B\u044C\u0442\u0438\u043F\u043B\u0435\u043A\u0441\u0438\u0440\u043E\u0432\u0430\u043D\u0438\u0435 (Mux)",   // S_MUX
+    L"\u041D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0441\u043E\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0439 \u0432 \u043E\u0434\u043D\u043E\u043C. \u0422\u043E\u043B\u044C\u043A\u043E VLESS \u0431\u0435\u0437 Vision",   // D_MUX
+    L"Hysteria2: \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u043E\u0442\u0434\u0430\u0447\u0438",   // S_HY2_UP
+    L"\u0415\u0441\u043B\u0438 \u0443\u043A\u0430\u0437\u0430\u043D\u044B \u043E\u0431\u0435 \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u0438, \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 Brutal; \u00AB\u0410\u0432\u0442\u043E\u00BB \u2014 BBR",   // D_HY2_UP
+    L"Hysteria2: \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438",   // S_HY2_DOWN
+    L"\u0420\u0435\u0430\u043B\u044C\u043D\u0430\u044F \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u0442\u0432\u043E\u0435\u0433\u043E \u043A\u0430\u043D\u0430\u043B\u0430",   // D_HY2_DOWN
+    L"Hysteria2: \u0441\u043C\u0435\u043D\u0430 \u043F\u043E\u0440\u0442\u043E\u0432",   // S_HY2_HOP
+    L"\u041A\u0430\u043A \u0447\u0430\u0441\u0442\u043E \u043C\u0435\u043D\u044F\u0442\u044C \u043F\u043E\u0440\u0442, \u0435\u0441\u043B\u0438 \u0441\u0435\u0440\u0432\u0435\u0440 \u044D\u0442\u043E \u043F\u043E\u0434\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0435\u0442",   // D_HY2_HOP
+    L"\u0410\u0432\u0442\u043E",   // C_AUTO
+    L"%d \u041C\u0431\u0438\u0442/\u0441",   // F_MBPS
+    L"%d \u0441",   // F_SECONDS
+    L"\u0421\u0435\u0442\u0435\u0432\u043E\u0439 \u0441\u0442\u0435\u043A",   // S_TUN_STACK
+    L"sing-box: \u0435\u0441\u043B\u0438 \u0447\u0442\u043E-\u0442\u043E \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0441\u0442\u0440\u0430\u043D\u043D\u043E, \u043F\u043E\u043F\u0440\u043E\u0431\u0443\u0439\u0442\u0435 gvisor",   // D_TUN_STACK
+    L"MTU",   // S_TUN_MTU
+    L"\u041C\u0435\u043D\u044C\u0448\u0435\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435 \u043F\u043E\u043C\u043E\u0433\u0430\u0435\u0442 \u0432 \u0441\u0435\u0442\u044F\u0445 \u0441 \u043F\u0440\u043E\u0431\u043B\u0435\u043C\u0430\u043C\u0438 \u0444\u0440\u0430\u0433\u043C\u0435\u043D\u0442\u0430\u0446\u0438\u0438",   // D_TUN_MTU
+    L"",   // D_LANGUAGE
+    L"",   // D_THEME
+    L"\u0417\u0430\u043F\u0438\u0441\u044B\u0432\u0430\u0442\u044C \u0436\u0443\u0440\u043D\u0430\u043B \u0432 \u0444\u0430\u0439\u043B",   // S_LOG_FILE
+    L"%APPDATA%\\NineRay\\logs; \u043F\u0430\u0440\u043E\u043B\u0438 \u0438 \u0430\u0434\u0440\u0435\u0441\u0430 \u0441\u043A\u0440\u044B\u0442\u044B",   // D_LOG_FILE
+    L"\u041F\u043E\u0434\u0440\u043E\u0431\u043D\u043E\u0441\u0442\u044C \u0436\u0443\u0440\u043D\u0430\u043B\u0430",   // S_LOG_LEVEL
+    L"\u0414\u043B\u044F \u043F\u043E\u0438\u0441\u043A\u0430 \u043F\u0440\u043E\u0431\u043B\u0435\u043C \u0432\u044B\u0431\u0435\u0440\u0438 \u00AB\u041E\u0442\u043B\u0430\u0434\u043A\u0430\u00BB",   // D_LOG_LEVEL
+    L"\u041F\u0440\u0435\u0434\u0443\u043F\u0440\u0435\u0436\u0434\u0435\u043D\u0438\u044F",   // C_LOG_WARN
+    L"\u0418\u043D\u0444\u043E\u0440\u043C\u0430\u0446\u0438\u044F",   // C_LOG_INFO
+    L"\u041E\u0442\u043B\u0430\u0434\u043A\u0430",   // C_LOG_DEBUG
+    L"\u041E\u0442\u0447\u0451\u0442 \u0434\u043B\u044F \u0434\u0438\u0430\u0433\u043D\u043E\u0441\u0442\u0438\u043A\u0438",   // S_REPORT
+    L"\u0416\u0443\u0440\u043D\u0430\u043B, \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0438 \u043A\u043E\u043D\u0444\u0438\u0433 \u044F\u0434\u0440\u0430 \u0431\u0435\u0437 \u043F\u0430\u0440\u043E\u043B\u0435\u0439 \u0432 \u043E\u0434\u043D\u043E\u043C \u0444\u0430\u0439\u043B\u0435",   // D_REPORT
+    L"\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C",   // L_SAVE
+    L"\u041F\u0430\u043F\u043A\u0430 \u0436\u0443\u0440\u043D\u0430\u043B\u043E\u0432",   // S_LOG_DIR
+    L"\u041E\u0442\u043A\u0440\u044B\u0442\u044C",   // L_OPEN
+    L"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u0440\u043E\u043A\u0441\u0438",   // S_LOCAL_PROXY
+    L"SOCKS5 127.0.0.1:%d, HTTP 127.0.0.1:%d",   // F_LOCAL_PROXY2
+    L"\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u044F",   // L_CHECK_UPD
+    L"NineRay %hs",   // F_ABOUT_TITLE
+    L"\u043D\u0435 \u0443\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D",   // S_NOT_INSTALLED
+    L"\u041E\u0442\u0447\u0451\u0442 \u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D",   // M_REPORT_SAVED
+    L"\u0412\u043A\u043B.",   // L_ON2
+    L"\u041E\u0442\u043A\u043B.",   // L_OFF2
+    L"TUN",   // S_TUN
+    L"TUN \u0432\u043A\u043B\u044E\u0447\u0451\u043D: \u0447\u0435\u0440\u0435\u0437 NineRay \u0438\u0434\u0443\u0442 \u0432\u0441\u0435 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B\n\u041D\u0430\u0436\u043C\u0438, \u0447\u0442\u043E\u0431\u044B \u043F\u0435\u0440\u0435\u0439\u0442\u0438 \u0432 \u0440\u0435\u0436\u0438\u043C \u0441\u0438\u0441\u0442\u0435\u043C\u043D\u043E\u0433\u043E \u043F\u0440\u043E\u043A\u0441\u0438",   // T_TUN_ON
+    L"\u0420\u0435\u0436\u0438\u043C \u0441\u0438\u0441\u0442\u0435\u043C\u043D\u043E\u0433\u043E \u043F\u0440\u043E\u043A\u0441\u0438: \u0431\u0440\u0430\u0443\u0437\u0435\u0440\u044B \u0438 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B,\n\u043A\u043E\u0442\u043E\u0440\u044B\u0435 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u0443\u044E\u0442 \u043F\u0440\u043E\u043A\u0441\u0438 Windows (127.0.0.1:%d)\n\u041D\u0430\u0436\u043C\u0438, \u0447\u0442\u043E\u0431\u044B \u0432\u043A\u043B\u044E\u0447\u0438\u0442\u044C TUN",   // T_TUN_OFF
+    L"\u0441\u0438\u0441\u0442\u0435\u043C\u043D\u044B\u0439 \u043F\u0440\u043E\u043A\u0441\u0438",   // S_MODE_PROXY
+    L"\u042F\u043D\u0434\u0435\u043A\u0441 (77.88.8.8)",   // DNS_YANDEX
     L"\u041E\u0442\u043A\u0440\u044B\u0442\u044C NineRay",   // TR_OPEN
     L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0438\u0442\u044C",   // TR_CONNECT
     L"\u041E\u0442\u043A\u043B\u044E\u0447\u0438\u0442\u044C",   // TR_DISCONNECT

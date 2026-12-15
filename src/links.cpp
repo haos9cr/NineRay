@@ -219,14 +219,15 @@ bool parseHy2(const std::string& linkIn, Hy2& h, std::string& err) {
     return true;
 }
 
-std::string hy2OutboundJson(const Hy2& h) {
+std::string hy2OutboundJson(const Hy2& h, int upMbps, int downMbps, int hopSec) {
     std::string o = "{\"type\":\"hysteria2\",\"tag\":\"proxy\",\"server\":" + jstr(h.host) +
                     ",\"server_port\":" + std::to_string(h.port);
-    if (!h.hopPorts.empty()) o += ",\"server_ports\":" + jarr(h.hopPorts) + ",\"hop_interval\":\"30s\"";
+    if (!h.hopPorts.empty())
+        o += ",\"server_ports\":" + jarr(h.hopPorts) + ",\"hop_interval\":\"" + std::to_string(hopSec > 0 ? hopSec : 30) + "s\"";
     o += ",\"password\":" + jstr(h.password);
     if (h.obfs == "salamander") o += ",\"obfs\":{\"type\":\"salamander\",\"password\":" + jstr(h.obfsPassword) + "}";
-    if (h.upMbps > 0) o += ",\"up_mbps\":" + std::to_string(h.upMbps);
-    if (h.downMbps > 0) o += ",\"down_mbps\":" + std::to_string(h.downMbps);
+    int up = upMbps > 0 ? upMbps : h.upMbps, down = downMbps > 0 ? downMbps : h.downMbps;
+    if (up > 0 && down > 0) o += ",\"up_mbps\":" + std::to_string(up) + ",\"down_mbps\":" + std::to_string(down);
     std::string sni = h.sni.empty() && !isIpLiteral(h.host) ? h.host : h.sni;
     o += ",\"tls\":{\"enabled\":true";
     if (!sni.empty()) o += ",\"server_name\":" + jstr(sni);
@@ -340,7 +341,7 @@ bool isIpLiteral(const std::string& h) {
     return true;
 }
 
-std::string outboundJson(const Vless& v, const char* domainStrategy) {
+std::string outboundJson(const Vless& v, const char* domainStrategy, const char* dialerProxy, bool mux) {
     std::string user = "{\"id\":" + jstr(v.uuid) + ",\"encryption\":" + jstr(v.encryption.empty() ? "none" : v.encryption);
     if (!v.flow.empty()) user += ",\"flow\":" + jstr(v.flow);
     user += ",\"level\":0}";
@@ -390,12 +391,18 @@ std::string outboundJson(const Vless& v, const char* domainStrategy) {
         ss += std::string(",\"") + (v.type == "raw" ? "rawSettings" : "tcpSettings") +
               "\":{\"header\":{\"type\":\"http\",\"request\":" + req + "}}";
     }
-    if (domainStrategy && *domainStrategy && !isIpLiteral(v.host))
-        ss += ",\"sockopt\":{\"domainStrategy\":" + jstr(domainStrategy) + "}";
+    std::string sock;
+    if (domainStrategy && *domainStrategy && !isIpLiteral(v.host)) sock += "\"domainStrategy\":" + jstr(domainStrategy);
+    if (dialerProxy && *dialerProxy) sock += std::string(sock.empty() ? "" : ",") + "\"dialerProxy\":" + jstr(dialerProxy);
+    if (!sock.empty()) ss += ",\"sockopt\":{" + sock + "}";
     ss += "}";
 
-    return "{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":" + jstr(v.host) +
-           ",\"port\":" + std::to_string(v.port) + ",\"users\":[" + user + "]}]},\"streamSettings\":" + ss + "}";
+    std::string o = "{\"tag\":\"proxy\",\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":" + jstr(v.host) +
+                    ",\"port\":" + std::to_string(v.port) + ",\"users\":[" + user + "]}]},\"streamSettings\":" + ss;
+    // Mux can't carry XTLS Vision; QUIC (UDP 443) is refused so browsers fall back to TCP.
+    if (mux && v.flow.empty())
+        o += ",\"mux\":{\"enabled\":true,\"concurrency\":8,\"xudpConcurrency\":16,\"xudpProxyUDP443\":\"reject\"}";
+    return o + "}";
 }
 
 std::string summary(const Vless& v) {
