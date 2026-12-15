@@ -260,6 +260,19 @@ bool httpGet(const std::wstring& url, HttpResult& r, const std::wstring& saveTo,
                                 WINHTTP_NO_HEADER_INDEX))
             r.etag = toUtf8(etag);
     }
+    {
+        DWORD hs = 0;
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, WINHTTP_NO_OUTPUT_BUFFER,
+                            &hs, WINHTTP_NO_HEADER_INDEX);
+        if (hs > 0 && hs < (1u << 20)) {
+            std::wstring raw(hs / sizeof(wchar_t) + 1, L'\0');
+            if (WinHttpQueryHeaders(req, WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_HEADER_NAME_BY_INDEX, &raw[0], &hs,
+                                    WINHTTP_NO_HEADER_INDEX)) {
+                raw.resize(hs / sizeof(wchar_t));
+                r.headers = toUtf8(raw);
+            }
+        }
+    }
     if (status != 200) return status == 304;
 
     uint64_t total = 0;

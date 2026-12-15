@@ -42,6 +42,7 @@ std::string summary(const Hy2& h);
 // Pulls every supported link out of pasted text (one per line or separated by
 // spaces). A base64-encoded subscription body is decoded first.
 std::vector<std::string> extract(const std::string& text);
+bool base64Decode(const std::string& in, std::string& out);   // standard or URL-safe, padding optional
 
 bool parse(const std::string& link, Vless& v, std::string& err);
 

@@ -59,6 +59,9 @@
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
+      <!-- no debug directory: the exe must not carry the local .pdb path -->
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <AdditionalOptions>/Brepro %(AdditionalOptions)</AdditionalOptions>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
     </Link>
@@ -73,6 +76,7 @@
     <ClCompile Include="src\platform.cpp" />
     <ClCompile Include="src\sysproxy.cpp" />
     <ClCompile Include="src\unzip.cpp" />
+    <ClCompile Include="src\tester.cpp" />
     <ClCompile Include="src\links.cpp" />
     <ClCompile Include="src\rules.cpp" />
     <ClCompile Include="src\xrayconf.cpp" />
@@ -92,6 +96,7 @@
     <ClInclude Include="src\links.h" />
     <ClInclude Include="src\rules.h" />
     <ClInclude Include="src\netopts.h" />
+    <ClInclude Include="src\tester.h" />
     <ClInclude Include="src\xrayconf.h" />
     <ClInclude Include="src\singconf.h" />
     <ClInclude Include="src\version.h" />

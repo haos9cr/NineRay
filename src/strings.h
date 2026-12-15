@@ -151,6 +151,47 @@ enum StrId {
     P_FILTER,
     L_REFRESH,
     S_PICK_EMPTY,
+    SEC_SUBS,
+    S_SUBS_NONE,
+    D_SUBS_NONE,
+    F_SUB_SERVERS,
+    F_SUB_UPDATED_AT,
+    S_SUB_NEVER,
+    F_SUB_EVERY,
+    F_SUB_UNTIL,
+    F_SUB_TRAFFIC,
+    S_SUB_UPDATING,
+    F_SUB_ERROR,
+    T_SUB_REFRESH,
+    T_SUB_DELETE,
+    L_SUB_DELETE_Q,
+    F_SUB_ADDED,
+    M_SUB_EXISTS,
+    F_SUB_DONE,
+    M_SUB_EMPTY,
+    F_SUB_FAILED,
+    F_HTTP_STATUS,
+    F_LOG_SUB,
+    S_SAVED,
+    T_SUB_RENAME,
+    T_GROUP_TOGGLE,
+    L_TEST,
+    T_TEST,
+    T_TEST_ONE,
+    MT_PING,
+    MT_SPEED,
+    MT_PING_ALL,
+    MT_SPEED_ALL,
+    MT_STOP,
+    MT_CLEAR,
+    F_RES_MS,
+    F_RES_MBPS,
+    S_RES_FAIL,
+    F_LOG_TEST,
+    S_NO_TRAFFIC,
+    F_CHECK_FAIL,
+    F_LOG_CHECK,
+    S_CHECK_OK,
     S_PAGE_TITLE,
     T_BACK,
     SEC_CONNECTION,
@@ -283,8 +324,8 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Close",   // L_CLOSE
     L"Nothing here yet",   // S_LOG_EMPTY
     L"--- starting %s: %s ---",   // F_LOG_START
-    L"--- another VPN client is running: %s. Two TUN clients at once break each other's routes",   // F_LOG_OTHER_VPN
-    L"Close %s first: two VPN clients at once conflict",   // F_OTHER_VPN
+    L"--- another VPN adapter is up: %s. Two VPN tunnels at once break each other's routes",   // F_LOG_OTHER_VPN
+    L"Another VPN is on (%s): turn it off first, two at once conflict",   // F_OTHER_VPN
     L"--- the previous TUN adapter is still being removed, starting anyway",   // LOG_TUN_BUSY
     L"--- stopped ---",   // LOG_STOP
     L"Update NineRay, cores and rule lists  (F5)",   // T_UPDATE
@@ -378,10 +419,51 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Ads and trackers",   // C_CAT_ADS
     L"Remove",   // T_REMOVE
     L"Running apps",   // S_PICK_TITLE
-    L"Click an app to add it to the list, click again to remove it. Apps with windows come first.",   // D_PICK
+    L"Programs with open windows. Click one to add it, click again to remove it. For others use \u201CChoose a file\u201D.",   // D_PICK
     L"Search",   // P_FILTER
     L"Refresh",   // L_REFRESH
     L"Nothing found",   // S_PICK_EMPTY
+    L"Subscriptions",   // SEC_SUBS
+    L"No subscriptions",   // S_SUBS_NONE
+    L"Copy a subscription link (https://\u2026) and paste it the same way as a server link",   // D_SUBS_NONE
+    L"Servers: %d",   // F_SUB_SERVERS
+    L"updated %s",   // F_SUB_UPDATED_AT
+    L"not updated yet",   // S_SUB_NEVER
+    L"every %d h",   // F_SUB_EVERY
+    L"until %s",   // F_SUB_UNTIL
+    L"%s of %s used",   // F_SUB_TRAFFIC
+    L"Updating\u2026",   // S_SUB_UPDATING
+    L"error: %s",   // F_SUB_ERROR
+    L"Update now",   // T_SUB_REFRESH
+    L"Delete the subscription and its servers",   // T_SUB_DELETE
+    L"Delete with servers?",   // L_SUB_DELETE_Q
+    L"Subscription added: %s",   // F_SUB_ADDED
+    L"This subscription is already added; updating it",   // M_SUB_EXISTS
+    L"%s: servers %d",   // F_SUB_DONE
+    L"the subscription has no servers",   // M_SUB_EMPTY
+    L"%s: couldn't update (%s)",   // F_SUB_FAILED
+    L"server answered %d",   // F_HTTP_STATUS
+    L"--- subscription %s: %s",   // F_LOG_SUB
+    L"Saved",   // S_SAVED
+    L"Rename the subscription",   // T_SUB_RENAME
+    L"Collapse or expand",   // T_GROUP_TOGGLE
+    L"Test",   // L_TEST
+    L"Check the servers' delay or speed",   // T_TEST
+    L"Check this server",   // T_TEST_ONE
+    L"Delay",   // MT_PING
+    L"Download speed",   // MT_SPEED
+    L"Delay of all servers",   // MT_PING_ALL
+    L"Speed of all servers",   // MT_SPEED_ALL
+    L"Stop checking",   // MT_STOP
+    L"Clear the results",   // MT_CLEAR
+    L"%d ms",   // F_RES_MS
+    L"%s Mbit/s",   // F_RES_MBPS
+    L"no answer",   // S_RES_FAIL
+    L"--- check %s: %s",   // F_LOG_TEST
+    L"No internet through the VPN",   // S_NO_TRAFFIC
+    L"the server doesn't pass traffic (%s)",   // F_CHECK_FAIL
+    L"--- traffic check: %s",   // F_LOG_CHECK
+    L"traffic goes through the server",   // S_CHECK_OK
     L"Settings",   // S_PAGE_TITLE
     L"Back  (Esc)",   // T_BACK
     L"Connection",   // SEC_CONNECTION
@@ -511,8 +593,8 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0417\u0430\u043A\u0440\u044B\u0442\u044C",   // L_CLOSE
     L"\u041F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u043E",   // S_LOG_EMPTY
     L"--- \u0437\u0430\u043F\u0443\u0441\u043A %s: %s ---",   // F_LOG_START
-    L"--- \u0437\u0430\u043F\u0443\u0449\u0435\u043D \u0434\u0440\u0443\u0433\u043E\u0439 VPN-\u043A\u043B\u0438\u0435\u043D\u0442: %s. \u0414\u0432\u0430 TUN-\u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043B\u043E\u043C\u0430\u044E\u0442 \u0434\u0440\u0443\u0433 \u0434\u0440\u0443\u0433\u0443 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u044B",   // F_LOG_OTHER_VPN
-    L"\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0437\u0430\u043A\u0440\u043E\u0439 %s: \u0434\u0432\u0430 VPN-\u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442\u0443\u044E\u0442",   // F_OTHER_VPN
+    L"--- \u0430\u043A\u0442\u0438\u0432\u0435\u043D \u0430\u0434\u0430\u043F\u0442\u0435\u0440 \u0434\u0440\u0443\u0433\u043E\u0433\u043E VPN: %s. \u0414\u0432\u0430 VPN-\u0442\u0443\u043D\u043D\u0435\u043B\u044F \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043B\u043E\u043C\u0430\u044E\u0442 \u0434\u0440\u0443\u0433 \u0434\u0440\u0443\u0433\u0443 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u044B",   // F_LOG_OTHER_VPN
+    L"\u0412\u043A\u043B\u044E\u0447\u0451\u043D \u0434\u0440\u0443\u0433\u043E\u0439 VPN (%s): \u0441\u043D\u0430\u0447\u0430\u043B\u0430 \u043E\u0442\u043A\u043B\u044E\u0447\u0438\u0442\u0435 \u0435\u0433\u043E, \u0434\u0432\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442\u0443\u044E\u0442",   // F_OTHER_VPN
     L"--- \u043F\u0440\u0435\u0436\u043D\u0438\u0439 TUN-\u0430\u0434\u0430\u043F\u0442\u0435\u0440 \u0435\u0449\u0451 \u0443\u0434\u0430\u043B\u044F\u0435\u0442\u0441\u044F, \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u044E \u0432\u0441\u0451 \u0440\u0430\u0432\u043D\u043E",   // LOG_TUN_BUSY
     L"--- \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E ---",   // LOG_STOP
     L"\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C NineRay, \u044F\u0434\u0440\u0430 \u0438 \u0441\u043F\u0438\u0441\u043A\u0438  (F5)",   // T_UPDATE
@@ -606,10 +688,51 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0420\u0435\u043A\u043B\u0430\u043C\u0430 \u0438 \u0442\u0440\u0435\u043A\u0435\u0440\u044B",   // C_CAT_ADS
     L"\u0423\u0431\u0440\u0430\u0442\u044C",   // T_REMOVE
     L"\u0417\u0430\u043F\u0443\u0449\u0435\u043D\u043D\u044B\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F",   // S_PICK_TITLE
-    L"\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043D\u0430 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u0435, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0435\u0433\u043E \u0432 \u0441\u043F\u0438\u0441\u043E\u043A, \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E \u2014 \u0447\u0442\u043E\u0431\u044B \u0443\u0431\u0440\u0430\u0442\u044C. \u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0438\u0434\u0443\u0442 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0441 \u043E\u043A\u043D\u0430\u043C\u0438.",   // D_PICK
+    L"\u041F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0441 \u043E\u0442\u043A\u0440\u044B\u0442\u044B\u043C\u0438 \u043E\u043A\u043D\u0430\u043C\u0438. \u041D\u0430\u0436\u043C\u0438\u0442\u0435, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C, \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E \u2014 \u0447\u0442\u043E\u0431\u044B \u0443\u0431\u0440\u0430\u0442\u044C. \u041E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u043C\u043E\u0436\u043D\u043E \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0447\u0435\u0440\u0435\u0437 \u00AB\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B\u00BB.",   // D_PICK
     L"\u041F\u043E\u0438\u0441\u043A",   // P_FILTER
     L"\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C",   // L_REFRESH
     L"\u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E",   // S_PICK_EMPTY
+    L"\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0438",   // SEC_SUBS
+    L"\u041F\u043E\u0434\u043F\u0438\u0441\u043E\u043A \u043D\u0435\u0442",   // S_SUBS_NONE
+    L"\u0421\u043A\u043E\u043F\u0438\u0440\u0443\u0439\u0442\u0435 \u0441\u0441\u044B\u043B\u043A\u0443 \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0438 (https://\u2026) \u0438 \u0432\u0441\u0442\u0430\u0432\u044C\u0442\u0435 \u0435\u0451 \u0442\u0430\u043A \u0436\u0435, \u043A\u0430\u043A \u0441\u0441\u044B\u043B\u043A\u0443 \u043D\u0430 \u0441\u0435\u0440\u0432\u0435\u0440",   // D_SUBS_NONE
+    L"\u0421\u0435\u0440\u0432\u0435\u0440\u043E\u0432: %d",   // F_SUB_SERVERS
+    L"\u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u043E %s",   // F_SUB_UPDATED_AT
+    L"\u0435\u0449\u0451 \u043D\u0435 \u043E\u0431\u043D\u043E\u0432\u043B\u044F\u043B\u0430\u0441\u044C",   // S_SUB_NEVER
+    L"\u043A\u0430\u0436\u0434\u044B\u0435 %d \u0447",   // F_SUB_EVERY
+    L"\u0434\u043E %s",   // F_SUB_UNTIL
+    L"\u0438\u0437\u0440\u0430\u0441\u0445\u043E\u0434\u043E\u0432\u0430\u043D\u043E %s \u0438\u0437 %s",   // F_SUB_TRAFFIC
+    L"\u041E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u0438\u0435\u2026",   // S_SUB_UPDATING
+    L"\u043E\u0448\u0438\u0431\u043A\u0430: %s",   // F_SUB_ERROR
+    L"\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0435\u0439\u0447\u0430\u0441",   // T_SUB_REFRESH
+    L"\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443 \u0438 \u0435\u0451 \u0441\u0435\u0440\u0432\u0435\u0440\u044B",   // T_SUB_DELETE
+    L"\u0423\u0434\u0430\u043B\u0438\u0442\u044C \u0441 \u0441\u0435\u0440\u0432\u0435\u0440\u0430\u043C\u0438?",   // L_SUB_DELETE_Q
+    L"\u041F\u043E\u0434\u043F\u0438\u0441\u043A\u0430 \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0430: %s",   // F_SUB_ADDED
+    L"\u042D\u0442\u0430 \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0430 \u0443\u0436\u0435 \u0434\u043E\u0431\u0430\u0432\u043B\u0435\u043D\u0430, \u043E\u0431\u043D\u043E\u0432\u043B\u044F\u044E \u0435\u0451",   // M_SUB_EXISTS
+    L"%s: \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u0432 %d",   // F_SUB_DONE
+    L"\u0432 \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0435 \u043D\u0435\u0442 \u043D\u0438 \u043E\u0434\u043D\u043E\u0433\u043E \u0441\u0435\u0440\u0432\u0435\u0440\u0430",   // M_SUB_EMPTY
+    L"%s: \u043D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C (%s)",   // F_SUB_FAILED
+    L"\u0441\u0435\u0440\u0432\u0435\u0440 \u043E\u0442\u0432\u0435\u0442\u0438\u043B %d",   // F_HTTP_STATUS
+    L"--- \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0430 %s: %s",   // F_LOG_SUB
+    L"\u0421\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0435",   // S_SAVED
+    L"\u041F\u0435\u0440\u0435\u0438\u043C\u0435\u043D\u043E\u0432\u0430\u0442\u044C \u043F\u043E\u0434\u043F\u0438\u0441\u043A\u0443",   // T_SUB_RENAME
+    L"\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0438\u043B\u0438 \u0440\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C",   // T_GROUP_TOGGLE
+    L"\u0422\u0435\u0441\u0442",   // L_TEST
+    L"\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u0437\u0430\u0434\u0435\u0440\u0436\u043A\u0443 \u0438\u043B\u0438 \u0441\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u0432",   // T_TEST
+    L"\u041F\u0440\u043E\u0432\u0435\u0440\u0438\u0442\u044C \u044D\u0442\u043E\u0442 \u0441\u0435\u0440\u0432\u0435\u0440",   // T_TEST_ONE
+    L"\u0417\u0430\u0434\u0435\u0440\u0436\u043A\u0430",   // MT_PING
+    L"\u0421\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438",   // MT_SPEED
+    L"\u0417\u0430\u0434\u0435\u0440\u0436\u043A\u0430 \u0432\u0441\u0435\u0445 \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u0432",   // MT_PING_ALL
+    L"\u0421\u043A\u043E\u0440\u043E\u0441\u0442\u044C \u0432\u0441\u0435\u0445 \u0441\u0435\u0440\u0432\u0435\u0440\u043E\u0432",   // MT_SPEED_ALL
+    L"\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0443",   // MT_STOP
+    L"\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B",   // MT_CLEAR
+    L"%d \u043C\u0441",   // F_RES_MS
+    L"%s \u041C\u0431\u0438\u0442/\u0441",   // F_RES_MBPS
+    L"\u043D\u0435\u0442 \u043E\u0442\u0432\u0435\u0442\u0430",   // S_RES_FAIL
+    L"--- \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 %s: %s",   // F_LOG_TEST
+    L"\u041D\u0435\u0442 \u0438\u043D\u0442\u0435\u0440\u043D\u0435\u0442\u0430 \u0447\u0435\u0440\u0435\u0437 VPN",   // S_NO_TRAFFIC
+    L"\u0441\u0435\u0440\u0432\u0435\u0440 \u043D\u0435 \u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442 \u0442\u0440\u0430\u0444\u0438\u043A (%s)",   // F_CHECK_FAIL
+    L"--- \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0442\u0440\u0430\u0444\u0438\u043A\u0430: %s",   // F_LOG_CHECK
+    L"\u0442\u0440\u0430\u0444\u0438\u043A \u0438\u0434\u0451\u0442 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440",   // S_CHECK_OK
     L"\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B",   // S_PAGE_TITLE
     L"\u041D\u0430\u0437\u0430\u0434  (Esc)",   // T_BACK
     L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435",   // SEC_CONNECTION

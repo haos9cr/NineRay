@@ -58,7 +58,7 @@ static std::string urlDecode(const std::string& s) {
     return o;
 }
 
-static bool base64Decode(const std::string& in, std::string& out) {
+bool base64Decode(const std::string& in, std::string& out) {
     out.clear();
     int val = 0, bits = -8;
     size_t n = 0;

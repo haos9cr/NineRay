@@ -41,6 +41,7 @@ struct HttpResult {
     int status = 0;            // HTTP status (0 = network error)
     std::string body;          // when not saving to a file
     std::string etag;
+    std::string headers;       // raw response headers (UTF-8, CRLF-separated)
     std::wstring error;
 };
 using Progress = std::function<void(uint64_t done, uint64_t total)>;

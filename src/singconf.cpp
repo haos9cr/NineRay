@@ -220,6 +220,8 @@ std::string build(const Options& o) {
     if (n.socksPort > 0) {
         inb.push_back("{\"type\":\"mixed\",\"tag\":\"mixed-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(n.socksPort) + "}");
         inb.push_back("{\"type\":\"http\",\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(n.socksPort + 1) + "}");
+        // NineRay's own "is the server really working" check: always through the server
+        inb.push_back("{\"type\":\"http\",\"tag\":\"check-in\",\"listen\":\"127.0.0.1\",\"listen_port\":" + std::to_string(n.socksPort + 2) + "}");
     }
     std::string inbounds = "\"inbounds\":[";
     for (size_t i = 0; i < inb.size(); ++i) { if (i) inbounds += ","; inbounds += inb[i]; }
@@ -230,9 +232,12 @@ std::string build(const Options& o) {
     // --- route -----------------------------------------------------------------------------
     std::vector<std::string> rr;
     rr.push_back("{\"action\":\"sniff\"}");
+    if (n.socksPort > 0) rr.push_back("{\"inbound\":[\"check-in\"],\"action\":\"route\",\"outbound\":\"proxy\"}");
     rr.push_back("{\"protocol\":\"dns\",\"action\":\"hijack-dns\"}");
     rr.push_back("{\"port\":[53],\"action\":\"hijack-dns\"}");
     rr.push_back("{\"ip_is_private\":true,\"action\":\"route\",\"outbound\":\"direct\"}");
+    // server tests run their own Xray / sing-box: they must reach the servers directly
+    if (n.tun) rr.push_back("{\"process_name\":[\"xray.exe\",\"sing-box.exe\"],\"action\":\"route\",\"outbound\":\"direct\"}");
     if (n.blockAds) rr.push_back("{\"rule_set\":[\"geosite-category-ads-all\"],\"action\":\"reject\"}");
     if (L.appMode == APPS_EXCEPT && !appNames.empty()) rr.push_back("{" + appCond + "," + actionJson(ACT_DIRECT) + "}");
     for (auto& r : routeRules) rr.push_back(r);

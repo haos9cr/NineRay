@@ -128,6 +128,9 @@ std::string build(const Options& o) {
                       ",\"protocol\":\"socks\",\"settings\":{\"udp\":true}," + sniff + "}");
         inb.push_back("{\"tag\":\"http-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(n.socksPort + 1) +
                       ",\"protocol\":\"http\",\"settings\":{}," + sniff + "}");
+        // NineRay's own "is the server really working" check: always through the server
+        inb.push_back("{\"tag\":\"check-in\",\"listen\":\"127.0.0.1\",\"port\":" + std::to_string(n.socksPort + 2) +
+                      ",\"protocol\":\"http\",\"settings\":{}}");
     }
     std::string inbounds = "\"inbounds\":[";
     for (size_t i = 0; i < inb.size(); ++i) { if (i) inbounds += ","; inbounds += inb[i]; }
@@ -151,12 +154,15 @@ std::string build(const Options& o) {
         if (!onlyApps.empty() && strcmp(out, "proxy") == 0 && m.find("\"process\"") == std::string::npos) m += onlyApps;
         rules.push_back("{" + m + ",\"outboundTag\":\"" + out + "\"}");
     };
+    if (n.socksPort > 0) rule("\"inboundTag\":[\"check-in\"]", "proxy");
     if (n.tun) rule("\"inboundTag\":[\"tun-in\"],\"port\":\"53\"", "dns-out");        // system DNS -> Xray DNS
     rule("\"inboundTag\":[\"dns-in\"],\"ip\":[" + jstr(rem.ip) + "]", "proxy");         // DoH through the server
     rule("\"inboundTag\":[\"dns-in\"]", "direct");
     rule("\"ip\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\",\"127.0.0.0/8\",\"169.254.0.0/16\","
          "\"100.64.0.0/10\",\"224.0.0.0/4\",\"255.255.255.255/32\",\"::1/128\",\"fc00::/7\",\"fe80::/10\",\"ff00::/8\"]",
          "direct");
+    // server tests run their own Xray / sing-box: they must reach the servers directly
+    if (n.tun) rule("\"process\":[\"xray\",\"sing-box\"]", "direct");
     if (n.blockAds) rule("\"domain\":[\"ext:rf-geosite.dat:category-ads-all\"]", "block");
 
     // Programs: "except" sends them direct before any other rule; "only" adds the

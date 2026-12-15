@@ -39,8 +39,11 @@
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
-#include <tlhelp32.h>
 #include <commdlg.h>
+#include <memory>
+#include <map>
+#include <deque>
+#include <ctime>
 
 #include <string>
 #include <vector>
@@ -60,6 +63,7 @@
 #include "singconf.h"
 #include "version.h"
 #include "core.h"
+#include "tester.h"
 #include "strings.h"
 
 #define NR_WIDEN2(x) L##x
@@ -96,8 +100,11 @@ static const size_t kLogMax = 1500;
 
 enum {
     TIMER_TIP = 1, TIMER_SPIN, TIMER_STATS, TIMER_TOAST, TIMER_RETRY, TIMER_CONNECT,
-    TIMER_AUTOUPD, TIMER_CONFIRM,
+    TIMER_AUTOUPD, TIMER_CONFIRM, TIMER_SUBS, TIMER_CHECK,
 };
+static const UINT WM_SUB_DONE = WM_APP + 40;    // lParam: SubResult* (delete it)
+static const UINT WM_TEST_DONE = WM_APP + 41;   // lParam: TestDone* (delete it)
+static const UINT WM_CHECK_DONE = WM_APP + 42;  // wParam: connection serial, lParam: tester::Result* (delete it)
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -155,10 +162,12 @@ enum ButtonId {
     BID_BACK, BID_TUN, BID_SET_TOGGLE, BID_SET_COMBO, BID_SET_ACTION,   // settings page: index = SetId / SetAction
     BID_FIELD, BID_RULE_ADD, BID_RULE_DEL, BID_RULE_COMBO, BID_RULE_CAT,  // rules page
     BID_APPS_RUNNING, BID_APPS_BROWSE, BID_RULES_TEXT, BID_PROC, BID_PICK_REFRESH,
+    BID_SUB_REFRESH, BID_SUB_DEL, BID_SUB_RENAME, BID_GROUP,              // list groups: index = subscription
+    BID_TEST, BID_TEST_ALL,                                               // server checks
 };
 enum Group { GRP_BAR = 0, GRP_MAIN, GRP_LIST, GRP_PAGE, GRP_MENU };
-enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING, MENU_RULE, MENU_CAT };
-enum EditTarget { EDIT_PROFILE = 0, EDIT_ROUTE, EDIT_FIELD };
+enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING, MENU_RULE, MENU_CAT, MENU_TEST, MENU_TEST_ALL };
+enum EditTarget { EDIT_PROFILE = 0, EDIT_ROUTE, EDIT_FIELD, EDIT_SUB };
 
 struct MenuItem {
     std::wstring text;
@@ -219,7 +228,33 @@ struct Profile {
     bool valid = false;
     std::wstring summary;
     std::string host, fragment;
+    std::string sub;                   // id of the subscription it came from ("" = added by hand)
 };
+
+// A subscription: a link that returns server links (base64 or plain, one per line).
+struct Sub {
+    std::string id, url;               // the url carries the person's token: never shown in full
+    std::wstring title;
+    int64_t last = 0;                  // unix time of the last good update
+    int hours = 12;                    // update interval (the server may set it)
+    int64_t expire = 0;                // subscription-userinfo, 0 = not given
+    uint64_t used = 0, total = 0;
+    std::wstring error;
+    bool busy = false;
+    bool collapsed = false;            // its group is folded in the list
+    bool named = false;                // renamed by the user: keep the title the server sends
+};
+
+struct TestRes {                       // last check of a server (keyed by its link)
+    int ms = -1;                       // delay; -1 = not checked
+    double mbps = -1;                  // speed; -1 = not checked
+    bool pingFail = false, speedFail = false;
+    int running = 0;                   // 0, or 1 + tester::Kind
+    bool queued = false;
+};
+
+struct ListEntry { bool header; int sub; int prof; };   // server list: group headers and rows
+struct HeaderRect { D2D1_RECT_F r; int sub; };
 
 enum ConnState { CS_OFF = 0, CS_PREPARING, CS_CONNECTING, CS_RECONNECTING, CS_ON, CS_STOPPING };
 
@@ -300,6 +335,16 @@ struct App {
     std::wstring editBuf;
     bool editAll = false;
     int confirmDel = -1;
+    std::vector<Sub> subs;
+    int confirmSub = -1;
+    std::vector<HeaderRect> listHeaders;
+    std::map<std::string, TestRes> tests;
+    std::deque<std::pair<std::string, int>> testQueue;
+    int testsRunning = 0;
+    int checkMs = -1;                  // traffic check through the running core
+    bool checkFail = false, checkBusy = false;
+    std::wstring checkErr;
+    unsigned connSerial = 0;           // so a check from an older connection is ignored
 
     // tray
     NOTIFYICONDATAW nid = {};
@@ -507,7 +552,12 @@ static std::wstring cleanName(std::wstring s) {
 
 static void saveProfiles() {
     std::string text = "NRP1\nactive\t" + std::to_string(g.activeProfile) + "\n";
-    for (auto& p : g.profiles) text += plat::toUtf8(cleanName(p.name)) + "\t" + p.link + "\n";
+    for (auto& s : g.subs)
+        text += "sub\t" + s.id + "\t" + s.url + "\t" + plat::toUtf8(cleanName(s.title)) + "\t" + std::to_string(s.last) + "\t" +
+                std::to_string(s.hours) + "\t" + std::to_string(s.expire) + "\t" + std::to_string(s.used) + "\t" +
+                std::to_string(s.total) + "\t" + (s.collapsed ? "1" : "0") + "\t" + (s.named ? "1" : "0") + "\n";
+    for (auto& p : g.profiles)
+        text += plat::toUtf8(cleanName(p.name)) + "\t" + p.link + (p.sub.empty() ? "" : "\t" + p.sub) + "\n";
     std::string blob;
     if (plat::protect(text, blob)) plat::writeFile(profilesPath(), blob);
     SecureZeroMemory(&text[0], text.size());
@@ -515,6 +565,7 @@ static void saveProfiles() {
 
 static void loadProfiles() {
     g.profiles.clear();
+    g.subs.clear();
     g.activeProfile = -1;
     std::string blob, text;
     if (!plat::readFile(profilesPath(), blob) || !plat::unprotect(blob, text)) return;
@@ -526,13 +577,32 @@ static void loadProfiles() {
         std::string line = text.substr(pos, e - pos);
         pos = e + 1;
         if (first) { first = false; if (line != "NRP1") return; continue; }
-        size_t t = line.find('\t');
-        if (t == std::string::npos) continue;
-        std::string a = line.substr(0, t), b = line.substr(t + 1);
-        if (a == "active") { g.activeProfile = atoi(b.c_str()); continue; }
+        std::vector<std::string> f;
+        for (size_t s = 0;;) {
+            size_t t = line.find('\t', s);
+            f.push_back(line.substr(s, t == std::string::npos ? std::string::npos : t - s));
+            if (t == std::string::npos) break;
+            s = t + 1;
+        }
+        if (f.size() < 2) continue;
+        if (f[0] == "active") { g.activeProfile = atoi(f[1].c_str()); continue; }
+        if (f[0] == "sub" && f.size() >= 4 && f[1].find("://") == std::string::npos) {
+            Sub s;
+            s.id = f[1]; s.url = f[2]; s.title = plat::fromUtf8(f[3]);
+            if (f.size() > 4) s.last = _atoi64(f[4].c_str());
+            if (f.size() > 5) s.hours = std::max(1, atoi(f[5].c_str()));
+            if (f.size() > 6) s.expire = _atoi64(f[6].c_str());
+            if (f.size() > 7) s.used = _strtoui64(f[7].c_str(), nullptr, 10);
+            if (f.size() > 8) s.total = _strtoui64(f[8].c_str(), nullptr, 10);
+            if (f.size() > 9) s.collapsed = f[9] == "1";
+            if (f.size() > 10) s.named = f[10] == "1";
+            g.subs.push_back(s);
+            continue;
+        }
         Profile p;
-        p.name = plat::fromUtf8(a);
-        p.link = b;
+        p.name = plat::fromUtf8(f[0]);
+        p.link = f[1];
+        if (f.size() > 2) p.sub = f[2];
         deriveProfile(p);
         g.profiles.push_back(p);
     }
@@ -896,6 +966,8 @@ static void addItem(std::vector<Item>& v, ItemKind k, D2D1_RECT_F r, const std::
     v.push_back(it);
 }
 
+static const wchar_t kGlyphTest = 0xE916;   // Stopwatch
+
 static Button& addPill(float xRight, float y, ButtonId id, wchar_t icon, const std::wstring& text,
                        const std::wstring& tip, Group grp = GRP_MAIN) {
     float w = measureText(g.fSmall, text) + (icon ? 44.0f : 24.0f);
@@ -1015,6 +1087,21 @@ static void setSetting(int id, int v) {
     }
     if (net) reconnect();
     redraw();
+}
+
+// --- subscriptions: display helpers ---------------------------------------------
+static std::wstring unixToText(int64_t t, bool withTime) {
+    FILETIME ft;
+    ULONGLONG v = (ULONGLONG)(t + 11644473600LL) * 10000000ULL;
+    ft.dwLowDateTime = (DWORD)v;
+    ft.dwHighDateTime = (DWORD)(v >> 32);
+    SYSTEMTIME st, lt;
+    if (!FileTimeToSystemTime(&ft, &st) || !SystemTimeToTzSpecificLocalTime(nullptr, &st, &lt)) return L"";
+    wchar_t d[64] = {}, tm[32] = {};
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &lt, nullptr, d, 64, nullptr);
+    if (!withTime) return d;
+    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &lt, nullptr, tm, 32);
+    return std::wstring(d) + L" " + tm;
 }
 
 static void layoutSettingsPage() {
@@ -1459,6 +1546,34 @@ static void layoutMenu() {
     }
 }
 
+// The server list: servers added by hand first ("Saved"), then one group per subscription.
+// Without subscriptions there are no group headers at all.
+static std::vector<ListEntry> listEntries() {
+    std::vector<ListEntry> e;
+    auto subOf = [](const Profile& p) -> int {
+        if (p.sub.empty()) return -1;
+        for (size_t s = 0; s < g.subs.size(); ++s) if (g.subs[s].id == p.sub) return (int)s;
+        return -1;
+    };
+    std::vector<int> manual;
+    for (size_t i = 0; i < g.profiles.size(); ++i) if (subOf(g.profiles[i]) < 0) manual.push_back((int)i);
+    if (!g.subs.empty() && !manual.empty()) e.push_back({ true, -1, -1 });
+    for (int i : manual) e.push_back({ false, -1, i });
+    for (size_t s = 0; s < g.subs.size(); ++s) {
+        e.push_back({ true, (int)s, -1 });
+        if (g.subs[s].collapsed) continue;
+        for (size_t i = 0; i < g.profiles.size(); ++i)
+            if (g.profiles[i].sub == g.subs[s].id) e.push_back({ false, (int)s, (int)i });
+    }
+    return e;
+}
+
+static int subServerCount(const Sub& s) {
+    int n = 0;
+    for (auto& p : g.profiles) if (p.sub == s.id) ++n;
+    return n;
+}
+
 static void layout() {
     g.buttons.clear(); g.segs.clear();
     RECT rc; GetClientRect(g.hwnd, &rc);
@@ -1538,36 +1653,78 @@ static void layout() {
     if (g.logOn) {
         addPill(x1, y - 3, BID_LOG_CLOSE, glyph::Cancel, tr(L_CLOSE), tr(T_LOG));
     } else {
-        addPill(x1, y - 3, BID_PASTE, glyph::Paste, tr(L_PASTE), tr(T_PASTE));
+        Button& paste = addPill(x1, y - 3, BID_PASTE, glyph::Paste, tr(L_PASTE), tr(T_PASTE));
+        float px = paste.rect.left - 6;
+        if (!g.profiles.empty()) {
+            Button& t = addPill(px, y - 3, BID_TEST_ALL, kGlyphTest, tr(L_TEST), tr(T_TEST));
+            t.active = g.menu == MENU_TEST_ALL;
+        }
     }
     y += 30;
     g.listRect = D2D1::RectF(x0, y, x1, std::max(y + 40, bottom));
 
-    // server rows
+    // server rows, grouped
+    g.listHeaders.clear();
     if (!g.logOn) {
-        const float rowHt = 58, gap = 4;
-        g.listContentH = g.profiles.size() * (rowHt + gap);
+        const float rowHt = 58, headHt = 36, gap = 4;
+        std::vector<ListEntry> entries = listEntries();
+        g.listContentH = 0;
+        for (auto& e : entries) g.listContentH += (e.header ? headHt : rowHt) + gap;
         float viewH = g.listRect.bottom - g.listRect.top;
         g.listScroll = std::max(0.0f, std::min(g.listScroll, std::max(0.0f, g.listContentH - viewH)));
         float ry = g.listRect.top - g.listScroll;
-        for (size_t i = 0; i < g.profiles.size(); ++i, ry += rowHt + gap) {
-            if (ry + rowHt < g.listRect.top || ry > g.listRect.bottom) continue;
-            Button& row = pushButton(D2D1::RectF(x0, ry, x1, ry + rowHt), BID_PROFILE, GRP_LIST);
-            row.index = (int)i; row.active = (int)i == g.activeProfile; row.tip = L"";
-            if (g.editTarget == EDIT_PROFILE && (int)i == g.editIndex) continue;
-            float bx = x1 - 10, by = ry + (rowHt - 32) / 2;
-            if (g.confirmDel == (int)i) {
+        for (auto& e : entries) {
+            float h = e.header ? headHt : rowHt;
+            float top = ry;
+            ry += h + gap;
+            if (top + h < g.listRect.top || top > g.listRect.bottom) continue;
+            if (e.header) {
+                D2D1_RECT_F r = D2D1::RectF(x0, top, x1, top + h);
+                g.listHeaders.push_back({ r, e.sub });
+                if (e.sub < 0) continue;   // "Saved": just a caption
+                Button& hb = pushButton(r, BID_GROUP, GRP_LIST);
+                hb.index = e.sub; hb.tip = tr(T_GROUP_TOGGLE);
+                if (g.editTarget == EDIT_SUB && g.editIndex == e.sub) { hb.tip.clear(); continue; }
+                float bx = x1 - 6, by = top + (h - 30) / 2;
+                if (g.confirmSub == e.sub) {
+                    float w = measureText(g.fSmall, tr(L_SUB_DELETE_Q)) + 28;
+                    Button& d = pushButton(D2D1::RectF(bx - w, by + 1, bx, by + 29), BID_SUB_DEL, GRP_LIST);
+                    d.index = e.sub; d.text = tr(L_SUB_DELETE_Q); d.danger = true; d.tip = tr(T_SUB_DELETE);
+                    bx -= w + 4;
+                } else {
+                    Button& d = pushButton(D2D1::RectF(bx - 34, by, bx, by + 30), BID_SUB_DEL, GRP_LIST);
+                    d.index = e.sub; d.icon = glyph::Delete; d.dim = true; d.tip = tr(T_SUB_DELETE);
+                    bx -= 36;
+                }
+                Button& rn = pushButton(D2D1::RectF(bx - 34, by, bx, by + 30), BID_SUB_RENAME, GRP_LIST);
+                rn.index = e.sub; rn.icon = glyph::Rename; rn.dim = true; rn.tip = tr(T_SUB_RENAME);
+                bx -= 36;
+                Button& u = pushButton(D2D1::RectF(bx - 34, by, bx, by + 30), BID_SUB_REFRESH, GRP_LIST);
+                u.index = e.sub; u.icon = glyph::Sync; u.dim = true; u.tip = tr(T_SUB_REFRESH);
+                u.enabled = !g.subs[e.sub].busy;
+                continue;
+            }
+            const int i = e.prof;
+            Button& row = pushButton(D2D1::RectF(x0, top, x1, top + rowHt), BID_PROFILE, GRP_LIST);
+            row.index = i; row.active = i == g.activeProfile; row.tip = L"";
+            if (g.editTarget == EDIT_PROFILE && i == g.editIndex) continue;
+            float bx = x1 - 10, by = top + (rowHt - 32) / 2;
+            if (g.confirmDel == i) {
                 float w = measureText(g.fSmall, tr(L_DELETE_Q)) + 28;
                 Button& d = pushButton(D2D1::RectF(bx - w, by + 2, bx, by + 30), BID_DELETE, GRP_LIST);
-                d.index = (int)i; d.text = tr(L_DELETE_Q); d.danger = true; d.tip = tr(T_DELETE);
+                d.index = i; d.text = tr(L_DELETE_Q); d.danger = true; d.tip = tr(T_DELETE);
                 bx -= w + 4;
             } else {
                 Button& d = pushButton(D2D1::RectF(bx - 36, by, bx, by + 32), BID_DELETE, GRP_LIST);
-                d.index = (int)i; d.icon = glyph::Delete; d.dim = true; d.tip = tr(T_DELETE);
+                d.index = i; d.icon = glyph::Delete; d.dim = true; d.tip = tr(T_DELETE);
                 bx -= 38;
             }
             Button& rn = pushButton(D2D1::RectF(bx - 36, by, bx, by + 32), BID_RENAME, GRP_LIST);
-            rn.index = (int)i; rn.icon = glyph::Rename; rn.dim = true; rn.tip = tr(T_RENAME);
+            rn.index = i; rn.icon = glyph::Rename; rn.dim = true; rn.tip = tr(T_RENAME);
+            bx -= 38;
+            Button& t = pushButton(D2D1::RectF(bx - 36, by, bx, by + 32), BID_TEST, GRP_LIST);
+            t.index = i; t.icon = kGlyphTest; t.dim = true; t.tip = tr(T_TEST_ONE);
+            t.active = g.menu == MENU_TEST && g.menuSetting == i;
         }
     }
 
@@ -1747,14 +1904,19 @@ static void paintCard() {
         default:              st = g.lastError.empty() ? S_OFF : S_FAILED; break;
     }
     float ty = c.y + r + 16;
-    drawText(tr(st), D2D1::RectF(g.card.left + 16, ty, g.card.right - 16, ty + 26), g.fHead,
-             (g.conn == CS_OFF && !g.lastError.empty()) ? T.error : T.textPri, DWRITE_TEXT_ALIGNMENT_CENTER);
+    const bool noTraffic = g.conn == CS_ON && g.checkFail;
+    drawText(noTraffic ? tr(S_NO_TRAFFIC) : tr(st), D2D1::RectF(g.card.left + 16, ty, g.card.right - 16, ty + 26), g.fHead,
+             ((g.conn == CS_OFF && !g.lastError.empty()) || noTraffic) ? T.error : T.textPri, DWRITE_TEXT_ALIGNMENT_CENTER);
     ty += 28;
     std::wstring sub;
     D2D1_COLOR_F subCol = T.textSec;
     const Profile* p = activeProf();
-    if (g.conn == CS_ON) {
+    if (noTraffic) {
+        sub = (p ? p->name + L"   \u00B7   " : L"") + trf(F_CHECK_FAIL, g.checkErr.c_str());
+        subCol = T.textTer;
+    } else if (g.conn == CS_ON) {
         sub = (p ? p->name + L"   \u00B7   " : L"") + uptimeString();
+        if (g.checkMs > 0) sub += L"   \u00B7   " + trf(F_RES_MS, g.checkMs);
         if (!g.tun) sub += L"   \u00B7   " + std::wstring(tr(S_MODE_PROXY));
         if (g.haveCounters)
             sub += L"   \u00B7   \u2193 " + rateString(g.rateIn) + L"   \u2191 " + rateString(g.rateOut);
@@ -1773,11 +1935,15 @@ static void paintEditField(const D2D1_RECT_F& r);
 
 static void paintRouting() {
     drawText(tr(S_ROUTING), D2D1::RectF(g.card.left + 2, g.routeLabelY, g.card.right, g.routeLabelY + 24), g.fStrong, T.textPri);
-    for (auto& b : g.buttons) {
-        if (b.id == BID_PASTE || b.id == BID_LOG_CLOSE) {
+    {
+        const Button* lead = nullptr;
+        for (auto& b : g.buttons)
+            if ((b.id == BID_PASTE || b.id == BID_LOG_CLOSE || b.id == BID_TEST_ALL) && (!lead || b.rect.left < lead->rect.left))
+                lead = &b;
+        if (lead) {
             std::wstring t = g.logOn ? std::wstring(tr(S_LOG)) : std::wstring(tr(S_SERVERS));
             if (!g.logOn && !g.profiles.empty()) t += L"  " + std::to_wstring(g.profiles.size());
-            drawText(t, D2D1::RectF(g.card.left + 2, b.rect.top, b.rect.left - 8, b.rect.bottom), g.fStrong, T.textPri);
+            drawText(t, D2D1::RectF(g.card.left + 2, lead->rect.top, lead->rect.left - 8, lead->rect.bottom), g.fStrong, T.textPri);
         }
     }
     // routing combo (Win11-style dropdown)
@@ -1830,7 +1996,7 @@ static void paintEditField(const D2D1_RECT_F& r) {
 
 static void paintList() {
     const D2D1_RECT_F& L = g.listRect;
-    if (g.profiles.empty()) {
+    if (g.profiles.empty() && g.subs.empty()) {
         float cy = (L.top + std::min(L.bottom, L.top + 200)) / 2;
         drawGlyph(glyph::Globe, D2D1::RectF(L.left, cy - 64, L.right, cy - 14), g.fBigIcon, T.textTer);
         drawText(tr(S_EMPTY), D2D1::RectF(L.left, cy - 8, L.right, cy + 16), g.fText, T.textSec, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -1838,6 +2004,41 @@ static void paintList() {
         return;
     }
     g.rt->PushAxisAlignedClip(D2D1::RectF(L.left - 2, L.top, L.right + 2, L.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    // group headers
+    for (auto& h : g.listHeaders) {
+        const D2D1_RECT_F& r = h.r;
+        float x = r.left + 4;
+        if (h.sub < 0) {
+            int n = 0;
+            for (auto& p : g.profiles) if (p.sub.empty() || [&] { for (auto& s : g.subs) if (s.id == p.sub) return false; return true; }()) ++n;
+            std::wstring t = std::wstring(tr(S_SAVED)) + L"  " + std::to_wstring(n);
+            drawText(t, D2D1::RectF(x, r.top, r.right, r.bottom), g.fStrong, T.textSec);
+            continue;
+        }
+        const Sub& s = g.subs[h.sub];
+        int key = (int)BID_GROUP * 4096 + h.sub;
+        bool hot = g.hotKey == key;
+        if (hot) fillRound(r, 6, ink(0.04f));
+        drawGlyph(s.collapsed ? (wchar_t)0xE76C : glyph::ChevronDown, D2D1::RectF(x, r.top, x + 22, r.bottom), g.fIconSm, T.textSec);
+        x += 26;
+        float right = r.right - 8;
+        for (auto& o : g.buttons)
+            if ((o.id == BID_SUB_DEL || o.id == BID_SUB_RENAME || o.id == BID_SUB_REFRESH) && o.index == h.sub)
+                right = std::min(right, o.rect.left - 8);
+        if (g.editTarget == EDIT_SUB && g.editIndex == h.sub) {
+            paintEditField(D2D1::RectF(x - 4, r.top + 2, r.right - 6, r.bottom - 2));
+            continue;
+        }
+        float tw = std::min(measureText(g.fStrong, s.title) + 2, std::max(40.0f, (right - x) * 0.6f));
+        drawText(s.title, D2D1::RectF(x, r.top, x + tw, r.bottom), g.fStrong, T.textPri);
+        std::wstring info = std::to_wstring(subServerCount(s));
+        D2D1_COLOR_F ic = T.textTer;
+        if (s.busy) info += L"   \u00B7   " + std::wstring(tr(S_SUB_UPDATING));
+        else if (!s.error.empty()) { info += L"   \u00B7   " + trf(F_SUB_ERROR, s.error.c_str()); ic = T.error; }
+        else if (s.last) info += L"   \u00B7   " + trf(F_SUB_UPDATED_AT, unixToText(s.last, true).c_str());
+        if (s.expire > 0) info += L"   \u00B7   " + trf(F_SUB_UNTIL, unixToText(s.expire, false).c_str());
+        drawText(info, D2D1::RectF(x + tw + 10, r.top + 1, right, r.bottom), g.fSmallTrim, ic);
+    }
     for (auto& b : g.buttons) {
         if (b.id != BID_PROFILE) continue;
         const Profile& p = g.profiles[b.index];
@@ -1860,15 +2061,50 @@ static void paintList() {
         }
         float tl = r.left + 46;
         float tr_ = r.right - 96;
-        for (auto& o : g.buttons) if ((o.id == BID_RENAME || o.id == BID_DELETE) && o.index == b.index) tr_ = std::min(tr_, o.rect.left - 8);
+        for (auto& o : g.buttons)
+            if ((o.id == BID_RENAME || o.id == BID_DELETE || o.id == BID_TEST) && o.index == b.index) tr_ = std::min(tr_, o.rect.left - 8);
         if (g.editTarget == EDIT_PROFILE && b.index == g.editIndex) {
             paintEditField(D2D1::RectF(tl - 6, cy - 16, r.right - 12, cy + 16));
             continue;
         }
+        // check results, right-aligned before the buttons: delay on top, speed below
+        auto tit = g.tests.find(p.link);
+        if (tit != g.tests.end()) {
+            const TestRes& t = tit->second;
+            std::wstring top, bot;
+            D2D1_COLOR_F tc = T.textSec, bc = T.textSec;
+            const std::wstring wait = L"\u2026";
+            if (t.running == 1 + tester::PING || (t.queued && t.ms < 0 && !t.pingFail)) top = wait;
+            else if (t.pingFail) { top = tr(S_RES_FAIL); tc = T.error; }
+            else if (t.ms >= 0) {
+                top = trf(F_RES_MS, t.ms);
+                tc = t.ms < 300 ? D2D1::ColorF(0x2E9E4F) : t.ms < 800 ? D2D1::ColorF(0xC88A04) : T.error;
+            }
+            if (t.running == 1 + tester::SPEED) bot = wait;
+            else if (t.speedFail) { bot = tr(S_RES_FAIL); bc = T.error; }
+            else if (t.mbps >= 0) {
+                wchar_t v[32];
+                swprintf_s(v, t.mbps >= 10 ? L"%.0f" : L"%.1f", t.mbps);
+                bot = trf(F_RES_MBPS, v);
+            }
+            if (!top.empty() || !bot.empty()) {
+                float w = std::max(measureText(g.fSmall, top), measureText(g.fSmall, bot)) + 4;
+                D2D1_RECT_F rr = D2D1::RectF(tr_ - w, r.top, tr_, r.bottom);
+                if (!top.empty()) drawText(top, D2D1::RectF(rr.left, r.top + 9, rr.right, r.top + 29), g.fSmall, tc, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                if (!bot.empty()) drawText(bot, D2D1::RectF(rr.left, r.top + 29, rr.right, r.top + 49), g.fSmall, bc, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                tr_ = rr.left - 10;
+            }
+        }
         drawText(p.name, D2D1::RectF(tl, r.top + 8, tr_, r.top + 30), g.fTrim, T.textPri);
-        drawText(p.summary, D2D1::RectF(tl, r.top + 30, tr_, r.top + 49), g.fTrim, p.valid ? T.textTer : T.error);
+        std::wstring sum = p.summary;
+        if (!p.sub.empty())
+            for (auto& s : g.subs) if (s.id == p.sub) { sum += L"   \u00B7   " + s.title; break; }
+        drawText(sum, D2D1::RectF(tl, r.top + 30, tr_, r.top + 49), g.fTrim, p.valid ? T.textTer : T.error);
     }
-    for (auto& b : g.buttons) if (b.id == BID_RENAME || b.id == BID_DELETE) drawButton(b);
+    for (auto& b : g.buttons)
+        if (b.id == BID_RENAME || b.id == BID_DELETE || b.id == BID_TEST || b.id == BID_SUB_DEL ||
+            b.id == BID_SUB_RENAME || b.id == BID_SUB_REFRESH)
+            drawButton(b);
     g.rt->PopAxisAlignedClip();
 
     float viewH = L.bottom - L.top;
@@ -2240,39 +2476,35 @@ static void waitTunGone(DWORD ms) {
     if (waited) Sleep(200);
 }
 
-// Other proxy/VPN clients (or their cores) running outside NineRay. With TUN on, two of
-// them fight over routes and DNS; it's the user's call, so warn instead of refusing.
-static std::wstring otherVpnClient() {
-    static const wchar_t* kNames[] = {
-        L"xray.exe", L"sing-box.exe", L"v2rayN.exe", L"v2ray.exe", L"nekoray.exe", L"nekobox.exe",
-        L"Throne.exe", L"Hiddify.exe", L"HiddifyCli.exe", L"mihomo.exe", L"clash-verge.exe",
-        L"Clash Verge.exe", L"verge-mihomo.exe", L"clash.exe", L"Clash for Windows.exe",
-        L"hysteria.exe", L"tun2socks.exe", L"Happ.exe", L"Invisible Man XRay.exe",
-    };
-    std::wstring ours = core::dir();
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap == INVALID_HANDLE_VALUE) return L"";
-    PROCESSENTRY32W pe = { sizeof(pe) };
-    std::wstring found;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok && found.empty(); ok = Process32NextW(snap, &pe)) {
-        bool hit = false;
-        for (const wchar_t* n : kNames) if (_wcsicmp(pe.szExeFile, n) == 0) hit = true;
-        if (!hit) continue;
-        // our own core folder doesn't count (a core left over from a crash dies with its job)
-        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
-        if (h) {
-            wchar_t path[MAX_PATH * 2];
-            DWORD len = MAX_PATH * 2;
-            bool mine = QueryFullProcessImageNameW(h, 0, path, &len) && len > ours.size() &&
-                        _wcsnicmp(path, ours.c_str(), ours.size()) == 0 && path[ours.size()] == L'\\';
-            CloseHandle(h);
-            if (mine) continue;
-        }
-        found = pe.szExeFile;
+#ifndef NR_NO_TUNCHECK
+// Another VPN's tunnel adapter that is up (v2rayN, Hiddify, WireGuard, OpenVPN...). Two
+// tunnels at once fight over routes and DNS; it's the user's call, so warn, don't refuse.
+static std::wstring otherTunAdapter() {
+    ULONG size = 32 * 1024;
+    std::vector<BYTE> buf;
+    ULONG rc = ERROR_BUFFER_OVERFLOW;
+    for (int i = 0; i < 3 && rc == ERROR_BUFFER_OVERFLOW; ++i) {
+        buf.resize(size);
+        rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                                  nullptr, (IP_ADAPTER_ADDRESSES*)buf.data(), &size);
     }
-    CloseHandle(snap);
-    return found;
+    if (rc != NO_ERROR) return L"";
+    for (auto* a = (IP_ADAPTER_ADDRESSES*)buf.data(); a; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp || !a->FriendlyName) continue;
+        std::wstring name = a->FriendlyName, desc = a->Description ? a->Description : L"";
+        if (_wcsicmp(name.c_str(), L"NineRay") == 0) continue;
+        std::wstring d = lowerW(desc);
+        bool tunnel = a->IfType == IF_TYPE_PROP_VIRTUAL || d.find(L"wintun") != std::wstring::npos ||
+                      d.find(L"tap-windows") != std::wstring::npos || d.find(L"wireguard") != std::wstring::npos;
+        if (!tunnel || d.find(L"hyper-v") != std::wstring::npos) continue;
+        return name;
+    }
+    return L"";
 }
+
+#else
+static std::wstring otherTunAdapter() { return L""; }
+#endif
 
 static bool startCore() {
     const Profile* p = activeProf();
@@ -2290,7 +2522,7 @@ static bool startCore() {
     g.lastErrLine.clear();
     g.fatal = false;
     g.switchToFile = false;
-    std::wstring other = otherVpnClient();
+    std::wstring other = otherTunAdapter();
     if (!other.empty()) {
         addLog(trf(F_LOG_OTHER_VPN, other.c_str()));
         if (g.conn != CS_RECONNECTING) showToast(trf(F_OTHER_VPN, other.c_str()), true);
@@ -2355,6 +2587,10 @@ static void connect() {
 
 static void stopCore() {
     KillTimer(g.hwnd, TIMER_CONNECT);
+    KillTimer(g.hwnd, TIMER_CHECK);
+    g.checkMs = -1;
+    g.checkFail = false;
+    ++g.connSerial;
     KillTimer(g.hwnd, TIMER_STATS);
     if (g.sysProxy || plat::systemProxyPending(kProxyBackup)) {   // put the user's proxy settings back
         plat::systemProxyRestore(kProxyBackup);
@@ -2402,6 +2638,9 @@ static void onConnected() {
     g.statTick = 0;
     SetTimer(g.hwnd, TIMER_STATS, 1000, nullptr);
     if (!g.tun) g.sysProxy = plat::systemProxyEnable(kSocksPort + 1, kProxyBackup);
+    g.checkMs = -1;
+    g.checkFail = false;
+    SetTimer(g.hwnd, TIMER_CHECK, 1500, nullptr);   // then: is traffic really going through?
     setConn(CS_ON);
 }
 
@@ -2459,11 +2698,401 @@ static void setActive(int i) {
     redraw();
 }
 
+// --- subscriptions -----------------------------------------------------------------
+struct SubJob { std::string id; std::wstring url; bool manual; HWND hwnd; };
+struct SubResult { std::string id; bool ok; int status; std::wstring error; std::string body, headers; bool manual; };
+
+static DWORD WINAPI subThread(LPVOID param) {
+    SubJob* j = (SubJob*)param;
+    plat::HttpResult r;
+    bool ok = plat::httpGet(j->url, r);
+    SubResult* res = new SubResult{ j->id, ok && r.status == 200, r.status, r.error, std::move(r.body), std::move(r.headers), j->manual };
+    if (!PostMessageW(j->hwnd, WM_SUB_DONE, 0, (LPARAM)res)) delete res;
+    SecureZeroMemory(&j->url[0], j->url.size() * sizeof(wchar_t));
+    delete j;
+    return 0;
+}
+
+static Sub* findSub(const std::string& id) {
+    for (auto& s : g.subs) if (s.id == id) return &s;
+    return nullptr;
+}
+
+static void fetchSub(Sub& s, bool manual) {
+    if (s.busy) return;
+    s.busy = true;
+    SubJob* j = new SubJob{ s.id, plat::fromUtf8(s.url), manual, g.hwnd };
+    HANDLE th = CreateThread(nullptr, 0, subThread, j, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { delete j; s.busy = false; }
+    redraw();
+}
+
+static void refreshSubs(bool force) {
+    int64_t now = _time64(nullptr);
+    for (auto& s : g.subs)
+        if (force || s.last <= 0 || now - s.last >= (int64_t)s.hours * 3600 || !s.error.empty()) fetchSub(s, force);
+}
+
+// Value of a response header (case-insensitive name), trimmed.
+static std::string headerValue(const std::string& headers, const char* name) {
+    size_t n = strlen(name), pos = 0;
+    while (pos < headers.size()) {
+        size_t e = headers.find('\n', pos);
+        if (e == std::string::npos) e = headers.size();
+        std::string line = headers.substr(pos, e - pos);
+        pos = e + 1;
+        size_t c = line.find(':');
+        if (c != n || _strnicmp(line.c_str(), name, n) != 0) continue;
+        std::string v = line.substr(c + 1);
+        size_t a = v.find_first_not_of(" \t\r"), b = v.find_last_not_of(" \t\r");
+        return a == std::string::npos ? "" : v.substr(a, b - a + 1);
+    }
+    return "";
+}
+
+// The subscription's servers are replaced by 'found'. A server keeps its name (and stays
+// the active one) when its link is unchanged or, failing that, when its #name is the same.
+static void mergeSub(Sub& s, const std::vector<std::string>& found) {
+    const Profile* ap = activeProf();
+    const bool hadActive = ap != nullptr;
+    const std::string aSub = ap ? ap->sub : "", aLink = ap ? ap->link : "";
+    const bool activeHere = hadActive && aSub == s.id;
+
+    std::vector<Profile> old, rest;
+    int insertAt = -1;
+    for (auto& p : g.profiles) {
+        if (p.sub == s.id) { if (insertAt < 0) insertAt = (int)rest.size(); old.push_back(p); }
+        else rest.push_back(p);
+    }
+    if (insertAt < 0) insertAt = (int)rest.size();
+    std::vector<bool> used(old.size(), false);
+    std::vector<Profile> fresh;
+    std::string newActiveLink;
+    for (auto& l : found) {
+        Profile p;
+        p.link = l;
+        p.sub = s.id;
+        deriveProfile(p);
+        if (!p.valid) continue;
+        bool dup = false;
+        for (auto& f : fresh) if (f.link == l) dup = true;
+        if (dup) continue;
+        int m = -1;
+        for (size_t i = 0; i < old.size() && m < 0; ++i) if (!used[i] && old[i].link == l) m = (int)i;
+        if (!p.fragment.empty())
+            for (size_t i = 0; i < old.size() && m < 0; ++i) if (!used[i] && old[i].fragment == p.fragment) m = (int)i;
+        if (m >= 0) {
+            used[m] = true;
+            p.name = old[m].name;
+            if (activeHere && old[m].link == aLink) newActiveLink = l;
+        } else {
+            p.name = cleanName(plat::fromUtf8(p.fragment));
+            if (p.name.empty()) p.name = trf(F_DEFAULT_NAME, (int)(rest.size() + fresh.size() + 1));
+        }
+        fresh.push_back(p);
+    }
+    for (auto& o : old) if (!o.link.empty()) SecureZeroMemory(&o.link[0], o.link.size());
+    rest.insert(rest.begin() + insertAt, fresh.begin(), fresh.end());
+    g.profiles.swap(rest);
+    for (auto& o : rest) if (!o.link.empty()) SecureZeroMemory(&o.link[0], o.link.size());
+
+    int idx = -1;
+    bool changed = false;
+    if (hadActive) {
+        const std::string want = activeHere ? newActiveLink : aLink;
+        for (size_t i = 0; i < g.profiles.size() && idx < 0 && !want.empty(); ++i)
+            if (g.profiles[i].sub == aSub && g.profiles[i].link == want) idx = (int)i;
+        if (activeHere) {
+            changed = newActiveLink != aLink;   // its settings changed, or it is gone
+            for (size_t i = 0; i < g.profiles.size() && idx < 0; ++i) if (g.profiles[i].sub == s.id) idx = (int)i;
+        }
+        if (idx < 0 && !g.profiles.empty()) { idx = 0; changed = true; }
+    } else if (!g.profiles.empty()) {
+        idx = 0;
+    }
+    g.activeProfile = idx;
+    g.confirmDel = -1;
+    if (g.editTarget == EDIT_PROFILE) g.editIndex = -1;
+    saveProfiles();
+    updateTray();
+    if (changed) {
+        if (g.activeProfile < 0) { if (g.conn != CS_OFF) disconnect(); }
+        else reconnect();
+    }
+}
+
+static void onSubDone(SubResult* r) {
+    std::unique_ptr<SubResult> guard(r);
+    Sub* s = findSub(r->id);
+    if (!s) return;   // deleted while loading
+    s->busy = false;
+    std::wstring err;
+    std::vector<std::string> found;
+    if (!r->ok) {
+        err = r->status ? trf(F_HTTP_STATUS, r->status) : (r->error.empty() ? std::wstring(L"?") : r->error);
+    } else {
+        std::string t = headerValue(r->headers, "profile-title");
+        if (_strnicmp(t.c_str(), "base64:", 7) == 0) {
+            std::string dec;
+            t = links::base64Decode(t.substr(7), dec) ? dec : "";
+        }
+        if (!t.empty() && !s->named) { std::wstring w = cleanName(plat::fromUtf8(t)); if (!w.empty()) s->title = w; }
+        int h = atoi(headerValue(r->headers, "profile-update-interval").c_str());
+        if (h >= 1 && h <= 24 * 7) s->hours = h;
+        std::string ui = headerValue(r->headers, "subscription-userinfo");   // upload=..; download=..; total=..; expire=..
+        if (!ui.empty()) {
+            auto num = [&](const char* k) -> uint64_t {
+                size_t p = ui.find(k);
+                return p == std::string::npos ? 0 : _strtoui64(ui.c_str() + p + strlen(k), nullptr, 10);
+            };
+            s->used = num("upload=") + num("download=");
+            s->total = num("total=");
+            s->expire = (int64_t)num("expire=");
+        }
+        found = links::extract(r->body);
+        found.erase(std::remove_if(found.begin(), found.end(),
+                    [](const std::string& l) { return links::kindOf(l) == links::K_NONE; }), found.end());
+        if (found.empty()) err = tr(M_SUB_EMPTY);   // never wipe the servers on an empty answer
+    }
+    if (!r->body.empty()) SecureZeroMemory(&r->body[0], r->body.size());
+    if (!err.empty()) {
+        s->error = err;
+        addLog(trf(F_LOG_SUB, s->title.c_str(), err.c_str()));
+        if (r->manual) showToast(trf(F_SUB_FAILED, s->title.c_str(), err.c_str()), true);
+        saveProfiles();
+        redraw();
+        return;
+    }
+    s->error.clear();
+    s->last = _time64(nullptr);
+    std::wstring title = s->title;
+    mergeSub(*s, found);
+    for (auto& l : found) if (!l.empty()) SecureZeroMemory(&l[0], l.size());
+    addLog(trf(F_LOG_SUB, title.c_str(), trf(F_SUB_SERVERS, (int)found.size()).c_str()));
+    if (r->manual) showToast(trf(F_SUB_DONE, title.c_str(), (int)found.size()));
+    redraw();
+}
+
+static bool isSubUrl(const std::string& t) {
+    if (t.size() < 10 || t.size() > 2000) return false;
+    if (_strnicmp(t.c_str(), "https://", 8) != 0 && _strnicmp(t.c_str(), "http://", 7) != 0) return false;
+    for (char c : t) if ((unsigned char)c <= ' ') return false;
+    return true;
+}
+
+static void addSubscription(const std::string& url) {
+    for (auto& s : g.subs)
+        if (s.url == url) { showToast(tr(M_SUB_EXISTS)); fetchSub(s, true); return; }
+    Sub s;
+    char id[24];
+    snprintf(id, sizeof(id), "%08x%04x", (unsigned)(GetTickCount64() ^ (uintptr_t)&s), (unsigned)(g.subs.size() * 7919 + GetCurrentProcessId()) & 0xFFFF);
+    s.id = id;
+    s.url = url;
+    size_t a = url.find("://") + 3, b = url.find_first_of("/?#:", a);
+    s.title = plat::fromUtf8(url.substr(a, b == std::string::npos ? std::string::npos : b - a));   // until the server names it
+    g.subs.push_back(s);
+    saveProfiles();
+    showToast(trf(F_SUB_ADDED, s.title.c_str()));
+    fetchSub(g.subs.back(), true);
+}
+
+static void deleteSub(int i) {
+    if (i < 0 || i >= (int)g.subs.size()) return;
+    std::string id = g.subs[i].id;
+    const Profile* ap = activeProf();
+    const bool activeHere = ap && ap->sub == id;
+    const std::string aSub = ap ? ap->sub : "", aLink = ap ? ap->link : "";
+    std::vector<Profile> keep;
+    for (auto& p : g.profiles) {
+        if (p.sub == id) { if (!p.link.empty()) SecureZeroMemory(&p.link[0], p.link.size()); }
+        else keep.push_back(p);
+    }
+    g.profiles.swap(keep);
+    SecureZeroMemory(&g.subs[i].url[0], g.subs[i].url.size());
+    g.subs.erase(g.subs.begin() + i);
+    g.confirmSub = -1;
+    g.confirmDel = -1;
+    if (g.editTarget == EDIT_PROFILE) g.editIndex = -1;
+    g.activeProfile = g.profiles.empty() ? -1 : 0;
+    if (!activeHere)
+        for (size_t k = 0; k < g.profiles.size(); ++k)
+            if (g.profiles[k].sub == aSub && g.profiles[k].link == aLink) { g.activeProfile = (int)k; break; }
+    saveProfiles();
+    updateTray();
+    if (activeHere) {
+        if (g.activeProfile < 0) { if (g.conn != CS_OFF) disconnect(); }
+        else reconnect();
+    }
+    redraw();
+}
+
+// --- server checks ------------------------------------------------------------------
+struct TestJob { std::string link; int kind; int engine; std::string outbound; HWND hwnd; };
+struct TestDone { std::string link; int kind; tester::Result r; };
+
+static DWORD WINAPI testThread(LPVOID param) {
+    TestJob* j = (TestJob*)param;
+    TestDone* d = new TestDone{ j->link, j->kind, tester::run(j->engine, j->outbound, j->kind) };
+    if (!PostMessageW(j->hwnd, WM_TEST_DONE, 0, (LPARAM)d)) delete d;
+    if (!j->outbound.empty()) SecureZeroMemory(&j->outbound[0], j->outbound.size());
+    delete j;
+    return 0;
+}
+
+// The server's outbound alone, for a private test core.
+static bool testOutbound(const Profile& p, int& engine, std::string& ob) {
+    netopts::Opts n = netOpts();
+    std::string err;
+    if (p.kind == links::K_VLESS) {
+        links::Vless v;
+        if (!links::parse(p.link, v, err)) return false;
+        engine = core::ENG_XRAY;
+        ob = links::outboundJson(v, "UseIPv4", nullptr, false);
+        return true;
+    }
+    if (p.kind == links::K_HY2) {
+        links::Hy2 h;
+        if (!links::parseHy2(p.link, h, err)) return false;
+        engine = core::ENG_SINGBOX;
+        ob = links::hy2OutboundJson(h, n.hy2Up, n.hy2Down, n.hy2Hop);
+        return true;
+    }
+    return false;
+}
+
+static const Profile* profileByLink(const std::string& link) {
+    for (auto& p : g.profiles) if (p.link == link) return &p;
+    return nullptr;
+}
+
+// Delays run three at a time; a speed test runs alone (it would skew everything else).
+static void pumpTests() {
+    while (!g.testQueue.empty()) {
+        auto job = g.testQueue.front();
+        int limit = job.second == tester::SPEED ? 1 : 3;
+        if (g.testsRunning >= limit) break;
+        g.testQueue.pop_front();
+        auto it = g.tests.find(job.first);
+        if (it == g.tests.end()) continue;
+        TestRes& t = it->second;
+        t.queued = false;
+        const Profile* p = profileByLink(job.first);
+        int engine = 0;
+        std::string ob;
+        if (!p || !testOutbound(*p, engine, ob)) {
+            (job.second == tester::SPEED ? t.speedFail : t.pingFail) = true;
+            continue;
+        }
+        TestJob* j = new TestJob{ job.first, job.second, engine, ob, g.hwnd };
+        SecureZeroMemory(&ob[0], ob.size());
+        HANDLE th = CreateThread(nullptr, 0, testThread, j, 0, nullptr);
+        if (!th) { delete j; (job.second == tester::SPEED ? t.speedFail : t.pingFail) = true; continue; }
+        CloseHandle(th);
+        t.running = 1 + job.second;
+        ++g.testsRunning;
+    }
+    redraw();
+}
+
+static void queueTest(const Profile& p, int kind) {
+    if (!p.valid) return;
+    TestRes& t = g.tests[p.link];
+    if (t.queued || t.running == 1 + kind) return;
+    for (auto& q : g.testQueue) if (q.first == p.link && q.second == kind) return;
+    if (kind == tester::SPEED) { t.mbps = -1; t.speedFail = false; }
+    else { t.ms = -1; t.pingFail = false; }
+    t.queued = true;
+    g.testQueue.push_back({ p.link, kind });
+}
+
+static void testAll(int kind) {
+    for (auto& e : listEntries()) if (!e.header) queueTest(g.profiles[e.prof], kind);
+    // folded groups too: "all" means all
+    for (auto& p : g.profiles) queueTest(p, kind);
+    pumpTests();
+}
+
+static void stopTests() {
+    g.testQueue.clear();
+    for (auto& kv : g.tests) kv.second.queued = false;
+    redraw();
+}
+
+static void clearTests() {
+    stopTests();
+    for (auto it = g.tests.begin(); it != g.tests.end();) {
+        if (it->second.running) { it->second.ms = -1; it->second.mbps = -1; it->second.pingFail = it->second.speedFail = false; ++it; }
+        else it = g.tests.erase(it);
+    }
+    redraw();
+}
+
+static void onTestDone(TestDone* d) {
+    std::unique_ptr<TestDone> guard(d);
+    if (g.testsRunning > 0) --g.testsRunning;
+    auto it = g.tests.find(d->link);
+    if (it != g.tests.end()) {
+        TestRes& t = it->second;
+        t.running = 0;
+        if (d->kind == tester::SPEED) { t.speedFail = !d->r.ok; if (d->r.ok) t.mbps = d->r.mbps; }
+        else { t.pingFail = !d->r.ok; if (d->r.ok) t.ms = d->r.ms; }
+        const Profile* p = profileByLink(d->link);
+        if (!d->r.ok && p) addLog(trf(F_LOG_TEST, p->name.c_str(), d->r.error.c_str()));
+    }
+    pumpTests();
+}
+
+// --- traffic check: a request through the running core's "check" inbound, which always
+// goes through the server. Right after connecting, then every 2 minutes (20 s while failing).
+static DWORD WINAPI checkThread(LPVOID param) {
+    unsigned serial = (unsigned)(uintptr_t)param;   // compared on the UI thread
+    tester::Result* r = new tester::Result(tester::viaPort(kSocksPort + 2));
+    if (!PostMessageW(g.hwnd, WM_CHECK_DONE, serial, (LPARAM)r)) delete r;
+    return 0;
+}
+
+static void startCheck() {
+    if (g.checkBusy || g.conn != CS_ON) return;
+    g.checkBusy = true;
+    HANDLE th = CreateThread(nullptr, 0, checkThread, (LPVOID)(uintptr_t)g.connSerial, 0, nullptr);
+    if (th) CloseHandle(th);
+    else g.checkBusy = false;
+}
+
+static void onCheckDone(unsigned serial, tester::Result* r) {
+    std::unique_ptr<tester::Result> guard(r);
+    g.checkBusy = false;
+    if (g.conn != CS_ON || serial != g.connSerial) return;
+    if (r->ok) {
+        if (g.checkFail || g.checkMs < 0) addLog(trf(F_LOG_CHECK, (std::wstring(tr(S_CHECK_OK)) + L", " + trf(F_RES_MS, r->ms)).c_str()));
+        g.checkFail = false;
+        g.checkMs = r->ms;
+        SetTimer(g.hwnd, TIMER_CHECK, 120 * 1000, nullptr);
+    } else {
+        if (!g.checkFail) addLog(trf(F_LOG_CHECK, r->error.c_str()));
+        g.checkFail = true;
+        g.checkErr = r->error;
+        g.checkMs = -1;
+        SetTimer(g.hwnd, TIMER_CHECK, 20 * 1000, nullptr);
+    }
+    redraw();
+}
+
 static void importClipboard() {
     std::wstring clip = plat::clipboardText(g.hwnd);
-    std::vector<std::string> found = links::extract(plat::toUtf8(clip));
+    std::string ctext = plat::toUtf8(clip);
+    std::vector<std::string> found = links::extract(ctext);
     if (!clip.empty()) SecureZeroMemory(&clip[0], clip.size() * sizeof(wchar_t));
-    if (found.empty()) { showToast(tr(M_NO_LINKS), true); return; }
+    if (found.empty()) {
+        size_t a = ctext.find_first_not_of(" \t\r\n"), b = ctext.find_last_not_of(" \t\r\n");
+        std::string t = a == std::string::npos ? "" : ctext.substr(a, b - a + 1);
+        if (!ctext.empty()) SecureZeroMemory(&ctext[0], ctext.size());
+        if (isSubUrl(t)) { addSubscription(t); SecureZeroMemory(&t[0], t.size()); return; }
+        showToast(tr(M_NO_LINKS), true);
+        return;
+    }
+    if (!ctext.empty()) SecureZeroMemory(&ctext[0], ctext.size());
     int added = 0, skipped = 0;
     for (auto& l : found) {
         bool dup = false;
@@ -2545,6 +3174,21 @@ static void endRename(bool apply) {
     if (g.editTarget == EDIT_FIELD) {   // fields keep their text; Enter / "Add" submits
         if (g.editIndex < FLD_COUNT) g.fieldBuf[g.editIndex] = g.editBuf;
         g.editIndex = -1;
+        redraw();
+        return;
+    }
+    if (g.editTarget == EDIT_SUB) {
+        int i = g.editIndex;
+        g.editIndex = -1;
+        if (apply && i >= 0 && i < (int)g.subs.size()) {
+            std::wstring n = cleanName(g.editBuf);
+            if (!n.empty() && n != g.subs[i].title) {
+                g.subs[i].title = n;
+                g.subs[i].named = true;
+                saveProfiles();
+                updateTray();
+            }
+        }
         redraw();
         return;
     }
@@ -2796,6 +3440,7 @@ static void closeRules() {
     redraw();
 }
 
+#ifndef NR_NO_PICKER
 // --- running-apps picker ------------------------------------------------------------
 // HICON -> premultiplied BGRA: drawn on black and on white, alpha from the difference
 // (works for old icons without an alpha channel too).
@@ -2868,52 +3513,47 @@ static BOOL CALLBACK collectWindowPids(HWND h, LPARAM lp) {
     return TRUE;
 }
 
+// Programs with a window on screen (that's what people mean by "running apps");
+// anything else can be picked as a file.
 static void scanProcs() {
     HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
     releaseProcs();
-    std::vector<DWORD> winPids;
-    EnumWindows(collectWindowPids, (LPARAM)&winPids);
+    std::vector<DWORD> pids;
+    EnumWindows(collectWindowPids, (LPARAM)&pids);
+    std::sort(pids.begin(), pids.end());
+    pids.erase(std::unique(pids.begin(), pids.end()), pids.end());
     wchar_t wd[MAX_PATH] = {};
     GetWindowsDirectoryW(wd, MAX_PATH);
     std::wstring winDir = lowerW(std::wstring(wd) + L"\\");
-    std::wstring self = lowerW(plat::exePath()), coreDir = lowerW(core::dir() + L"\\");
-    std::vector<std::wstring> seen;   // lower-case paths, parallel to g.procs
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snap != INVALID_HANDLE_VALUE) {
-        PROCESSENTRY32W pe = { sizeof(pe) };
-        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-            DWORD pid = pe.th32ProcessID;
-            if (pid == 0 || pid == 4 || pid == GetCurrentProcessId()) continue;
-            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (!h) continue;
-            wchar_t path[MAX_PATH * 2];
-            DWORD len = MAX_PATH * 2;
-            bool got = QueryFullProcessImageNameW(h, 0, path, &len) != FALSE;
-            CloseHandle(h);
-            if (!got) continue;
-            std::wstring lp = lowerW(path);
-            if (lp.compare(0, winDir.size(), winDir) == 0) continue;            // Windows itself
-            if (lp == self || lp.compare(0, coreDir.size(), coreDir) == 0) continue;
-            bool win = std::find(winPids.begin(), winPids.end(), pid) != winPids.end();
-            auto it = std::find(seen.begin(), seen.end(), lp);
-            if (it != seen.end()) { if (win) g.procs[it - seen.begin()].window = true; continue; }
-            ProcInfo p;
-            p.name = pe.szExeFile;
-            p.path = path;
-            p.window = win;
-            p.desc = fileDescription(path);
-            SHFILEINFOW sfi = {};
-            if (SHGetFileInfoW(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
-                p.px = iconPixels(sfi.hIcon, 32);
-                DestroyIcon(sfi.hIcon);
-            }
-            g.procs.push_back(std::move(p));
-            seen.push_back(lp);
+    std::wstring self = lowerW(plat::exePath());
+    std::vector<std::wstring> seen;
+    for (DWORD pid : pids) {
+        if (pid == GetCurrentProcessId()) continue;
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!h) continue;
+        wchar_t path[MAX_PATH * 2];
+        DWORD len = MAX_PATH * 2;
+        bool got = QueryFullProcessImageNameW(h, 0, path, &len) != FALSE;
+        CloseHandle(h);
+        if (!got) continue;
+        std::wstring lp = lowerW(path);
+        if (lp == self || std::find(seen.begin(), seen.end(), lp) != seen.end()) continue;
+        if (lp.compare(0, winDir.size(), winDir) == 0) continue;   // Explorer, system dialogs
+        seen.push_back(lp);
+        ProcInfo p;
+        p.path = path;
+        size_t slash = p.path.find_last_of(L'\\');
+        p.name = slash == std::wstring::npos ? p.path : p.path.substr(slash + 1);
+        p.window = true;
+        p.desc = fileDescription(p.path);
+        SHFILEINFOW sfi = {};
+        if (SHGetFileInfoW(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+            p.px = iconPixels(sfi.hIcon, 32);
+            DestroyIcon(sfi.hIcon);
         }
-        CloseHandle(snap);
+        g.procs.push_back(std::move(p));
     }
     std::stable_sort(g.procs.begin(), g.procs.end(), [](const ProcInfo& a, const ProcInfo& b) {
-        if (a.window != b.window) return a.window;
         const std::wstring& x = a.desc.empty() ? a.name : a.desc;
         const std::wstring& y = b.desc.empty() ? b.name : b.desc;
         return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, x.c_str(), -1, y.c_str(), -1,
@@ -2922,6 +3562,10 @@ static void scanProcs() {
     SetCursor(old);
     redraw();
 }
+
+#else
+static void scanProcs() { releaseProcs(); redraw(); }   // test build: no window/program scan
+#endif
 
 static void openPicker() {
     endRename(true);
@@ -2943,6 +3587,7 @@ static void closePicker() {
     redraw();
 }
 
+#ifndef NR_NO_BROWSE
 static void browseApp() {
     endRename(true);
     wchar_t file[MAX_PATH * 2] = L"";
@@ -2960,6 +3605,10 @@ static void browseApp() {
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
     if (GetOpenFileNameW(&ofn)) addApp(plat::toUtf8(file), false);
 }
+
+#else
+static void browseApp() {}
+#endif
 
 // --- dropdown menus -------------------------------------------------------------
 enum { RA_NEW = 1, RA_DUP, RA_RENAME, RA_EDIT, RA_DELETE, RA_FOLDER, RA_TEXT };
@@ -2992,6 +3641,16 @@ static void openMenu(int kind, const D2D1_RECT_F& anchor) {
             const int ids[] = { C_APPS_ALL, C_APPS_EXCEPT, C_APPS_ONLY };
             for (int i = 0; i < 3; ++i) item(tr(ids[i]), i, i == g.doc.appMode);
         }
+    } else if (kind == MENU_TEST) {
+        item(tr(MT_PING), tester::PING);
+        item(tr(MT_SPEED), tester::SPEED);
+    } else if (kind == MENU_TEST_ALL) {
+        bool busy = !g.testQueue.empty() || g.testsRunning > 0;
+        item(tr(MT_PING_ALL), tester::PING);
+        item(tr(MT_SPEED_ALL), tester::SPEED);
+        sep();
+        item(tr(MT_STOP), 10, false, !g.testQueue.empty());
+        item(tr(MT_CLEAR), 11, false, !g.tests.empty() || busy);
     } else if (kind == MENU_CAT) {
         for (int i = 0; i < countOf(kCats); ++i) item(kCats[i].name ? kCats[i].name : tr(kCats[i].nameId), i);
     } else {
@@ -3033,6 +3692,19 @@ static void onMenuItem(int index) {
     if (kind == MENU_RULE) {
         int& field = g.menuSetting == 0 ? g.doc.base : g.doc.appMode;
         if (field != it.value) { field = it.value; saveDoc(); }
+        return;
+    }
+    if (kind == MENU_TEST) {
+        if (g.menuSetting >= 0 && g.menuSetting < (int)g.profiles.size()) {
+            queueTest(g.profiles[g.menuSetting], it.value);
+            pumpTests();
+        }
+        return;
+    }
+    if (kind == MENU_TEST_ALL) {
+        if (it.value == 10) stopTests();
+        else if (it.value == 11) clearTests();
+        else testAll(it.value);
         return;
     }
     if (kind == MENU_CAT) {
@@ -3078,30 +3750,66 @@ static void quitApp() {
     DestroyWindow(g.hwnd);
 }
 
+// Tray menu: servers and routing lists as submenus, so a long list stays tidy.
 static void showTrayMenu(int x, int y) {
+    enum { CMD_OPEN = 1, CMD_POWER, CMD_EXIT, CMD_SERVER = 1000, CMD_ROUTE_B = 3000, CMD_ROUTE_U = 3100 };
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING, 1, tr(TR_OPEN));
+    AppendMenuW(m, MF_STRING, CMD_OPEN, tr(TR_OPEN));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     bool on = g.conn != CS_OFF;
-    AppendMenuW(m, MF_STRING | (activeProf() || on ? 0 : MF_GRAYED), 2, on ? tr(TR_DISCONNECT) : tr(TR_CONNECT));
+    AppendMenuW(m, MF_STRING | (activeProf() || on ? 0 : MF_GRAYED), CMD_POWER, on ? tr(TR_DISCONNECT) : tr(TR_CONNECT));
     if (!g.profiles.empty()) {
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        for (size_t i = 0; i < g.profiles.size() && i < 20; ++i)
-            AppendMenuW(m, MF_STRING | ((int)i == g.activeProfile ? MF_CHECKED : 0), 100 + (UINT)i, g.profiles[i].name.c_str());
+        HMENU srv = CreatePopupMenu();
+        bool first = true;
+        int lastSub = -2;
+        std::vector<std::pair<int, int>> order;   // (group, profile)
+        for (size_t i = 0; i < g.profiles.size(); ++i) {
+            int s = -1;
+            for (size_t k = 0; k < g.subs.size(); ++k) if (g.subs[k].id == g.profiles[i].sub) s = (int)k;
+            order.push_back({ s, (int)i });
+        }
+        std::stable_sort(order.begin(), order.end(), [](const std::pair<int, int>& a, const std::pair<int, int>& b) { return a.first < b.first; });
+        for (auto& o : order) {
+            if (o.second >= 500) break;
+            if (o.first != lastSub && o.first >= 0) {   // a caption for each subscription
+                if (!first) AppendMenuW(srv, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(srv, MF_STRING | MF_GRAYED, 0, g.subs[o.first].title.c_str());
+            }
+            lastSub = o.first;
+            first = false;
+            AppendMenuW(srv, MF_STRING | (o.second == g.activeProfile ? MF_CHECKED : 0), CMD_SERVER + (UINT)o.second,
+                        g.profiles[o.second].name.c_str());
+        }
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)srv, tr(S_SERVERS));
+    }
+    {
+        scanLists();
+        HMENU rt = CreatePopupMenu();
+        int b = builtinSel();
+        for (int i = 0; i < 3; ++i) AppendMenuW(rt, MF_STRING | (b == i ? MF_CHECKED : 0), CMD_ROUTE_B + i, baseName(i));
+        if (!g.userLists.empty()) AppendMenuW(rt, MF_SEPARATOR, 0, nullptr);
+        std::wstring cur = userSel();
+        for (size_t i = 0; i < g.userLists.size() && i < 200; ++i)
+            AppendMenuW(rt, MF_STRING | (b < 0 && g.userLists[i] == cur ? MF_CHECKED : 0), CMD_ROUTE_U + (UINT)i, g.userLists[i].c_str());
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)rt, tr(S_ROUTING));
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING, 3, tr(TR_EXIT));
-    SetMenuDefaultItem(m, 1, FALSE);
+    AppendMenuW(m, MF_STRING, CMD_EXIT, tr(TR_EXIT));
+    SetMenuDefaultItem(m, CMD_OPEN, FALSE);
     SetForegroundWindow(g.hwnd);
     UINT cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x, y, 0, g.hwnd, nullptr);
     PostMessageW(g.hwnd, WM_NULL, 0, 0);
-    DestroyMenu(m);
-    if (cmd == 1) showMain();
-    else if (cmd == 2) togglePower();
-    else if (cmd == 3) quitApp();
-    else if (cmd >= 100 && cmd < 120) {
-        setActive((int)cmd - 100);
+    DestroyMenu(m);   // submenus go with it
+    if (cmd == CMD_OPEN) showMain();
+    else if (cmd == CMD_POWER) togglePower();
+    else if (cmd == CMD_EXIT) quitApp();
+    else if (cmd >= CMD_SERVER && cmd < CMD_SERVER + 500) {
+        setActive((int)cmd - CMD_SERVER);
         if (g.conn == CS_OFF) connect();
+    } else if (cmd >= CMD_ROUTE_B && cmd < CMD_ROUTE_B + 3) {
+        selectRoute("b:" + std::to_string(cmd - CMD_ROUTE_B));
+    } else if (cmd >= CMD_ROUTE_U && cmd < CMD_ROUTE_U + 200 && cmd - CMD_ROUTE_U < g.userLists.size()) {
+        selectRoute("u:" + plat::toUtf8(g.userLists[cmd - CMD_ROUTE_U]));
     }
 }
 
@@ -3170,12 +3878,42 @@ static void closeSettings() { if (g.settingsOpen) { g.settingsOpen = false; clos
 
 static void onButton(const Button& b) {
     if (b.group != GRP_LIST && g.confirmDel >= 0 && b.id != BID_DELETE) g.confirmDel = -1;
+    if (g.confirmSub >= 0 && b.id != BID_SUB_DEL) g.confirmSub = -1;
     switch (b.id) {
         case BID_SETTINGS: g.settingsOpen = true; g.pageScroll = 0; g.showTip = false; closeMenu(); endRename(true); break;
         case BID_BACK:
             if (g.appsOpen) closePicker();
             else if (g.rulesOpen) closeRules();
             else closeSettings();
+            break;
+        case BID_TEST:
+        case BID_TEST_ALL: {
+            int kind = b.id == BID_TEST ? MENU_TEST : MENU_TEST_ALL;
+            if (g.menu == kind && (b.id == BID_TEST_ALL || g.menuSetting == b.index)) closeMenu();
+            else { g.menuSetting = b.index; openMenu(kind, b.rect); }
+            break;
+        }
+        case BID_GROUP:
+            if (b.index >= 0 && b.index < (int)g.subs.size()) {
+                g.subs[b.index].collapsed = !g.subs[b.index].collapsed;
+                saveProfiles();
+            }
+            break;
+        case BID_SUB_RENAME:
+            if (b.index >= 0 && b.index < (int)g.subs.size()) {
+                endRename(true);
+                g.editTarget = EDIT_SUB;
+                g.editIndex = b.index;
+                g.editBuf = g.subs[b.index].title;
+                g.editAll = true;
+            }
+            break;
+        case BID_SUB_REFRESH:
+            if (b.index >= 0 && b.index < (int)g.subs.size()) fetchSub(g.subs[b.index], true);
+            break;
+        case BID_SUB_DEL:
+            if (g.confirmSub == b.index) deleteSub(b.index);
+            else { g.confirmSub = b.index; SetTimer(g.hwnd, TIMER_CONFIRM, 3500, nullptr); }
             break;
         case BID_FIELD:      startField(b.index); break;
         case BID_RULE_ADD:   submitField(b.index); break;
@@ -3276,9 +4014,13 @@ static void updateHover(float x, float y) {
 }
 
 static void moveSelection(int d) {
-    if (g.profiles.empty()) return;
-    int i = g.activeProfile < 0 ? 0 : std::max(0, std::min((int)g.profiles.size() - 1, g.activeProfile + d));
-    setActive(i);
+    std::vector<int> order;
+    for (auto& e : listEntries()) if (!e.header) order.push_back(e.prof);
+    if (order.empty()) return;
+    int pos = -1;
+    for (size_t k = 0; k < order.size(); ++k) if (order[k] == g.activeProfile) pos = (int)k;
+    pos = pos < 0 ? 0 : std::max(0, std::min((int)order.size() - 1, pos + d));
+    setActive(order[pos]);
 }
 
 static size_t editMax() { return g.editTarget == EDIT_FIELD ? 400 : 64; }
@@ -3541,6 +4283,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g.updPct = (int)lp;
             redraw();
             return 0;
+        case WM_SUB_DONE:
+            onSubDone((SubResult*)lp);
+            return 0;
+        case WM_TEST_DONE:
+            onTestDone((TestDone*)lp);
+            return 0;
+        case WM_CHECK_DONE:
+            onCheckDone((unsigned)wp, (tester::Result*)lp);
+            return 0;
         case core::WM_UPD_DONE:
             onUpdateDone(reinterpret_cast<core::UpdateResult*>(lp));
             return 0;
@@ -3690,7 +4441,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (IsWindowVisible(hwnd)) redraw();
                     break;
                 case TIMER_TOAST: KillTimer(hwnd, TIMER_TOAST); g.toast.clear(); redraw(); break;
-                case TIMER_CONFIRM: KillTimer(hwnd, TIMER_CONFIRM); g.confirmDel = -1; redraw(); break;
+                case TIMER_CONFIRM: KillTimer(hwnd, TIMER_CONFIRM); g.confirmDel = -1; g.confirmSub = -1; redraw(); break;
+                case TIMER_CHECK:
+                    KillTimer(hwnd, TIMER_CHECK);
+                    startCheck();
+                    break;
+                case TIMER_SUBS:
+                    SetTimer(hwnd, TIMER_SUBS, 30 * 60 * 1000, nullptr);   // then every half hour
+                    refreshSubs(false);
+                    break;
                 case TIMER_RETRY:
                     KillTimer(hwnd, TIMER_RETRY);
                     if (g.wantOn) launch();
@@ -3738,14 +4497,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (g.editIndex >= 0) {
                 bool onField = b && ((g.editTarget == EDIT_PROFILE && b->id == BID_PROFILE && b->index == g.editIndex) ||
                                      (g.editTarget == EDIT_ROUTE && b->id == BID_ROUTE) ||
-                                     (g.editTarget == EDIT_FIELD && b->id == BID_FIELD && b->index == g.editIndex));
+                                     (g.editTarget == EDIT_FIELD && b->id == BID_FIELD && b->index == g.editIndex) ||
+                                     (g.editTarget == EDIT_SUB && b->id == BID_GROUP && b->index == g.editIndex));
                 if (!onField) endRename(true);
             }
             if (g.menu != MENU_NONE && !ptIn(g.menuRect, x, y)) {
                 bool own = b && ((g.menu == MENU_ROUTES && b->id == BID_ROUTE) || (g.menu == MENU_ROUTE_ACT && b->id == BID_ROUTE_MORE) ||
                                  (g.menu == MENU_SETTING && b->id == BID_SET_COMBO && b->index == g.menuSetting) ||
                                  (g.menu == MENU_RULE && b->id == BID_RULE_COMBO && b->index == g.menuSetting) ||
-                                 (g.menu == MENU_CAT && b->id == BID_RULE_CAT && b->index == g.menuSetting));
+                                 (g.menu == MENU_CAT && b->id == BID_RULE_CAT && b->index == g.menuSetting) ||
+                                 (g.menu == MENU_TEST && b->id == BID_TEST && b->index == g.menuSetting) ||
+                                 (g.menu == MENU_TEST_ALL && b->id == BID_TEST_ALL));
                 if (!own) { closeMenu(); return 0; }
             }
             if (b) {
@@ -3769,7 +4531,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     bool field = g.editIndex >= 0 &&
                                  ((g.editTarget == EDIT_PROFILE && copy.id == BID_PROFILE && copy.index == g.editIndex) ||
                                   (g.editTarget == EDIT_ROUTE && copy.id == BID_ROUTE) ||
-                                  (g.editTarget == EDIT_FIELD && copy.id == BID_FIELD && copy.index == g.editIndex));
+                                  (g.editTarget == EDIT_FIELD && copy.id == BID_FIELD && copy.index == g.editIndex) ||
+                                  (g.editTarget == EDIT_SUB && copy.id == BID_GROUP && copy.index == g.editIndex));
                     if (field) { /* clicking the field keeps editing */ }
                     else onButton(copy);
                 }
@@ -3987,7 +4750,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g.autostart = regGet(L"Autostart", 0) != 0;
     g.connectOnStart = regGet(L"ConnectOnStart", 0) != 0;
     g.autoUpdate = regGet(L"AutoUpdate", 1) != 0;
-    g.ipv6 = regGet(L"IPv6", 1) != 0;
+    g.ipv6 = regGet(L"IPv6", 0) != 0;
     g.tun = regGet(L"Tun", 1) != 0;
     g.fakeip = regGet(L"FakeIP", 0) != 0;
     g.mux = regGet(L"Mux", 0) != 0;
@@ -4103,6 +4866,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         if (th) CloseHandle(th);
     }
     if (g.autoUpdate) SetTimer(hwnd, TIMER_AUTOUPD, 20 * 1000, nullptr);
+    SetTimer(hwnd, TIMER_SUBS, 4 * 1000, nullptr);   // subscriptions: shortly after start
     if (updatedLaunch) {
         std::string tag = regGetStr(L"UpdatedTo");
         if (!tag.empty()) showToast(trf(F_APP_UPDATED, tag.c_str()));
