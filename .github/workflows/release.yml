@@ -4,6 +4,9 @@
 #
 # To release: GitHub -> Releases -> "Draft a new release" -> tag v1.2.0 -> Publish.
 # The version inside the exe is taken from the tag.
+#
+# Own build instead: attach your NineRay.exe to the release before publishing (its
+# version must match the tag). Then nothing is built here; only the .sha256 is added.
 name: Release build
 
 on:
@@ -18,14 +21,40 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
+      - name: Own build attached?
+        id: own
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.event.release.tag_name }}"
+          $repo = "${{ github.repository }}"
+          $names = @(gh release view $tag -R $repo --json assets --jq '.assets[].name')
+          if ($names -contains 'NineRay.exe') {
+            Write-Host "NineRay.exe is already attached: using it, no build."
+            "skip=true" >> $env:GITHUB_OUTPUT
+            if (-not ($names -contains 'NineRay.exe.sha256')) {
+              gh release download $tag -R $repo -p NineRay.exe -D own
+              $h = (Get-FileHash own/NineRay.exe -Algorithm SHA256).Hash.ToLower()
+              "$h  NineRay.exe" | Set-Content -Path own/NineRay.exe.sha256 -Encoding ascii -NoNewline
+              gh release upload $tag -R $repo own/NineRay.exe.sha256 --clobber
+              Write-Host "SHA-256: $h"
+            }
+          } else {
+            "skip=false" >> $env:GITHUB_OUTPUT
+          }
+
       - uses: actions/checkout@v4
+        if: steps.own.outputs.skip != 'true'
 
       - uses: ilammy/msvc-dev-cmd@v1
+        if: steps.own.outputs.skip != 'true'
         with:
           arch: x64
 
       - name: Version from the tag
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.own.outputs.skip != 'true'
         shell: pwsh
         run: |
           $v = "${{ github.event.release.tag_name }}".TrimStart('v')
@@ -41,10 +70,12 @@ jobs:
           Get-Content src/version.h
 
       - name: Build
+        if: steps.own.outputs.skip != 'true'
         shell: cmd
         run: build.bat
 
       - name: Checksum
+        if: steps.own.outputs.skip != 'true'
         shell: pwsh
         run: |
           $h = (Get-FileHash build/NineRay.exe -Algorithm SHA256).Hash.ToLower()
@@ -52,7 +83,7 @@ jobs:
           Write-Host "SHA-256: $h"
 
       - name: Attach to the release
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && steps.own.outputs.skip != 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
