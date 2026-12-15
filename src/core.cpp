@@ -229,7 +229,7 @@ void Runner::stop() {
             }
             if (!sent || WaitForSingleObject(proc_, 4000) != WAIT_OBJECT_0) {
                 TerminateProcess(proc_, 1);
-                WaitForSingleObject(proc_, 2000);
+                WaitForSingleObject(proc_, 10000);   // never start the next core while this one lives
             }
             if (sent) {
                 Sleep(50);

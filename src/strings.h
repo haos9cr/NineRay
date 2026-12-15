@@ -27,6 +27,7 @@ enum StrId {
     MA_DUP,
     MA_RENAME,
     MA_EDIT,
+    MA_TEXT,
     MA_DELETE,
     MA_DELETE_Q,
     MA_FOLDER,
@@ -51,6 +52,9 @@ enum StrId {
     L_CLOSE,
     S_LOG_EMPTY,
     F_LOG_START,
+    F_LOG_OTHER_VPN,
+    F_OTHER_VPN,
+    LOG_TUN_BUSY,
     LOG_STOP,
     T_UPDATE,
     F_CORE_INFO,
@@ -103,6 +107,50 @@ enum StrId {
     L_ON,
     F_LOCAL_PROXY,
     F_ABOUT,
+    F_RULES_TITLE,
+    R_SUB,
+    SEC_R_GENERAL,
+    S_R_BASE,
+    D_R_BASE,
+    SEC_R_APPS,
+    S_R_APPMODE,
+    C_APPS_ALL,
+    C_APPS_EXCEPT,
+    C_APPS_ONLY,
+    D_APPS_ALL,
+    D_APPS_EXCEPT,
+    D_APPS_ONLY,
+    W_APPS_TUN,
+    W_APPS_EMPTY,
+    L_RUNNING,
+    L_BROWSE,
+    L_ADD,
+    L_CATEGORY,
+    L_PROGRAMS,
+    P_APP,
+    P_RULE,
+    H_RULE,
+    S_APPS_EMPTY,
+    S_RULES_EMPTY,
+    SEC_R_PROXY,
+    SEC_R_DIRECT,
+    SEC_R_BLOCK,
+    SEC_R_MORE,
+    S_R_TEXT,
+    D_R_TEXT,
+    S_R_OTHER,
+    F_RULE_BAD,
+    M_RULE_DUP,
+    M_APP_BAD,
+    F_PRESET_COPY,
+    C_CAT_RU,
+    C_CAT_ADS,
+    T_REMOVE,
+    S_PICK_TITLE,
+    D_PICK,
+    P_FILTER,
+    L_REFRESH,
+    S_PICK_EMPTY,
     S_PAGE_TITLE,
     T_BACK,
     SEC_CONNECTION,
@@ -210,6 +258,7 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Duplicate",   // MA_DUP
     L"Rename",   // MA_RENAME
     L"Edit rules\u2026",   // MA_EDIT
+    L"Open in Notepad",   // MA_TEXT
     L"Delete",   // MA_DELETE
     L"Delete for good?",   // MA_DELETE_Q
     L"Open the lists folder",   // MA_FOLDER
@@ -234,6 +283,9 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Close",   // L_CLOSE
     L"Nothing here yet",   // S_LOG_EMPTY
     L"--- starting %s: %s ---",   // F_LOG_START
+    L"--- another VPN client is running: %s. Two TUN clients at once break each other's routes",   // F_LOG_OTHER_VPN
+    L"Close %s first: two VPN clients at once conflict",   // F_OTHER_VPN
+    L"--- the previous TUN adapter is still being removed, starting anyway",   // LOG_TUN_BUSY
     L"--- stopped ---",   // LOG_STOP
     L"Update NineRay, cores and rule lists  (F5)",   // T_UPDATE
     L"Xray %hs",   // F_CORE_INFO
@@ -286,6 +338,50 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"On",   // L_ON
     L"Local proxy for apps: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  shell for Xray and sing-box  \u00B7  haos9cr",   // F_ABOUT
+    L"Rules: %s",   // F_RULES_TITLE
+    L"Changes are saved right away and applied when you leave this page",   // R_SUB
+    L"General",   // SEC_R_GENERAL
+    L"Everything else",   // S_R_BASE
+    L"What happens to traffic that no rule below matches",   // D_R_BASE
+    L"Apps",   // SEC_R_APPS
+    L"Which apps use the VPN",   // S_R_APPMODE
+    L"All apps",   // C_APPS_ALL
+    L"All except the selected",   // C_APPS_EXCEPT
+    L"Only the selected",   // C_APPS_ONLY
+    L"Every app follows the rules below",   // D_APPS_ALL
+    L"The selected apps always go direct, bypassing the VPN",   // D_APPS_EXCEPT
+    L"Only the selected apps use the VPN (by the rules below); all others go direct",   // D_APPS_ONLY
+    L"Choosing apps works only with TUN on",   // W_APPS_TUN
+    L"The list is empty, so this mode does nothing yet",   // W_APPS_EMPTY
+    L"Running apps\u2026",   // L_RUNNING
+    L"Choose a file\u2026",   // L_BROWSE
+    L"Add",   // L_ADD
+    L"Category",   // L_CATEGORY
+    L"Programs",   // L_PROGRAMS
+    L"Process name, e.g. Telegram.exe",   // P_APP
+    L"Domain, IP, geosite:\u2026, port:\u2026",   // P_RULE
+    L"example.com  \u00B7  full:api.example.com  \u00B7  keyword:word  \u00B7  geosite:youtube  \u00B7  1.2.3.0/24  \u00B7  geoip:telegram  \u00B7  port:443  \u00B7  udp  \u00B7  process:app.exe",   // H_RULE
+    L"No apps selected",   // S_APPS_EMPTY
+    L"No rules",   // S_RULES_EMPTY
+    L"Through the VPN",   // SEC_R_PROXY
+    L"Direct",   // SEC_R_DIRECT
+    L"Blocked",   // SEC_R_BLOCK
+    L"More",   // SEC_R_MORE
+    L"Edit as text",   // S_R_TEXT
+    L"Opens the list file in Notepad, with format help",   // D_R_TEXT
+    L"Other lines in the file",   // S_R_OTHER
+    L"Not a rule this list understands: %s",   // F_RULE_BAD
+    L"Already in the list",   // M_RULE_DUP
+    L"That doesn't look like a program name",   // M_APP_BAD
+    L"Built-in lists can't be changed, so this is a copy: %s",   // F_PRESET_COPY
+    L"Russian sites",   // C_CAT_RU
+    L"Ads and trackers",   // C_CAT_ADS
+    L"Remove",   // T_REMOVE
+    L"Running apps",   // S_PICK_TITLE
+    L"Click an app to add it to the list, click again to remove it. Apps with windows come first.",   // D_PICK
+    L"Search",   // P_FILTER
+    L"Refresh",   // L_REFRESH
+    L"Nothing found",   // S_PICK_EMPTY
     L"Settings",   // S_PAGE_TITLE
     L"Back  (Esc)",   // T_BACK
     L"Connection",   // SEC_CONNECTION
@@ -361,7 +457,7 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Exit",   // TR_EXIT
     L"NineRay: connected (%s)",   // F_TIP_ON
     L"NineRay: not connected",   // TIP_OFF
-    L"# NineRay routing list. Save the file and it applies by itself.\n#\n# base: what happens to all other traffic\n#   blocked    only what's blocked in Russia goes through the server\n#   except-ru  everything through the server except Russian sites\n#   all        everything through the server\n#   direct     everything direct (only the rules below use the server)\nbase = {base}\n#\n# Sections: [proxy] through the server, [direct] bypass it, [block] drop.\n# They take priority over base; checked in this order: block, direct, proxy.\n# One rule per line; several conditions on one line separated by spaces mean AND:\n#   example.com            the domain and its subdomains\n#   full:api.example.com   exactly this host\n#   keyword:torrent        any domain containing the word\n#   regexp:^ads\\.          a regular expression\n#   geosite:youtube        a ready-made list (discord, openai, google, meta, ...)\n#   1.2.3.4   10.0.0.0/8   geoip:telegram\n#   process:steam.exe      a program (case-sensitive)\n#   port:443   port:27000-27100   port:80,443\n#   tcp   udp              kind of traffic\n#   example.com port:443   AND example: the domain, only on port 443\n#\n# Clash-style lines work anywhere in the file:\n#   DOMAIN-SUFFIX,t.me,PROXY\n#   IP-CIDR,91.108.4.0/22,PROXY,no-resolve\n#   PROCESS-NAME,steam.exe,DIRECT\n#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n#   MATCH,DIRECT           replaces base: everything else goes direct\n\n[proxy]\n\n[direct]\n\n[block]\n",   // ROUTING_TEMPLATE
+    L"# NineRay routing list. Save the file and it applies by itself.\n#\n# base: what happens to all other traffic\n#   blocked    only what's blocked in Russia goes through the server\n#   except-ru  everything through the server except Russian sites\n#   all        everything through the server\n#   direct     everything direct (only the rules below use the server)\nbase = {base}\n#\n# apps: which programs use the VPN (works with TUN on)\n#   all     every program follows the rules\n#   except  programs listed under [apps] always go direct\n#   only    only programs under [apps] use the VPN (by the rules), the rest go direct\napps = all\n#\n# Sections: [proxy] through the server, [direct] bypass it, [block] drop.\n# They take priority over base; checked in this order: block, direct, proxy.\n# One rule per line; several conditions on one line separated by spaces mean AND:\n#   example.com            the domain and its subdomains\n#   full:api.example.com   exactly this host\n#   keyword:torrent        any domain containing the word\n#   regexp:^ads\\.          a regular expression\n#   geosite:youtube        a ready-made list (discord, openai, google, meta, ...)\n#   1.2.3.4   10.0.0.0/8   geoip:telegram\n#   process:steam.exe      a program (case-sensitive)\n#   port:443   port:27000-27100   port:80,443\n#   tcp   udp              kind of traffic\n#   example.com port:443   AND example: the domain, only on port 443\n#\n# Clash-style lines work anywhere in the file:\n#   DOMAIN-SUFFIX,t.me,PROXY\n#   IP-CIDR,91.108.4.0/22,PROXY,no-resolve\n#   PROCESS-NAME,steam.exe,DIRECT\n#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n#   MATCH,DIRECT           replaces base: everything else goes direct\n\n[apps]\n\n[proxy]\n\n[direct]\n\n[block]\n",   // ROUTING_TEMPLATE
 };
 
 static const wchar_t* const kStrRu[STR_COUNT] = {
@@ -390,6 +486,7 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0414\u0443\u0431\u043B\u0438\u0440\u043E\u0432\u0430\u0442\u044C",   // MA_DUP
     L"\u041F\u0435\u0440\u0435\u0438\u043C\u0435\u043D\u043E\u0432\u0430\u0442\u044C",   // MA_RENAME
     L"\u0418\u0437\u043C\u0435\u043D\u0438\u0442\u044C \u043F\u0440\u0430\u0432\u0438\u043B\u0430\u2026",   // MA_EDIT
+    L"\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u0432 \u0411\u043B\u043E\u043A\u043D\u043E\u0442\u0435",   // MA_TEXT
     L"\u0423\u0434\u0430\u043B\u0438\u0442\u044C",   // MA_DELETE
     L"\u0422\u043E\u0447\u043D\u043E \u0443\u0434\u0430\u043B\u0438\u0442\u044C?",   // MA_DELETE_Q
     L"\u041E\u0442\u043A\u0440\u044B\u0442\u044C \u043F\u0430\u043F\u043A\u0443 \u0441\u043E \u0441\u043F\u0438\u0441\u043A\u0430\u043C\u0438",   // MA_FOLDER
@@ -414,6 +511,9 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0417\u0430\u043A\u0440\u044B\u0442\u044C",   // L_CLOSE
     L"\u041F\u043E\u043A\u0430 \u043F\u0443\u0441\u0442\u043E",   // S_LOG_EMPTY
     L"--- \u0437\u0430\u043F\u0443\u0441\u043A %s: %s ---",   // F_LOG_START
+    L"--- \u0437\u0430\u043F\u0443\u0449\u0435\u043D \u0434\u0440\u0443\u0433\u043E\u0439 VPN-\u043A\u043B\u0438\u0435\u043D\u0442: %s. \u0414\u0432\u0430 TUN-\u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043B\u043E\u043C\u0430\u044E\u0442 \u0434\u0440\u0443\u0433 \u0434\u0440\u0443\u0433\u0443 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u044B",   // F_LOG_OTHER_VPN
+    L"\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0437\u0430\u043A\u0440\u043E\u0439 %s: \u0434\u0432\u0430 VPN-\u043A\u043B\u0438\u0435\u043D\u0442\u0430 \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u043A\u043E\u043D\u0444\u043B\u0438\u043A\u0442\u0443\u044E\u0442",   // F_OTHER_VPN
+    L"--- \u043F\u0440\u0435\u0436\u043D\u0438\u0439 TUN-\u0430\u0434\u0430\u043F\u0442\u0435\u0440 \u0435\u0449\u0451 \u0443\u0434\u0430\u043B\u044F\u0435\u0442\u0441\u044F, \u0437\u0430\u043F\u0443\u0441\u043A\u0430\u044E \u0432\u0441\u0451 \u0440\u0430\u0432\u043D\u043E",   // LOG_TUN_BUSY
     L"--- \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E ---",   // LOG_STOP
     L"\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C NineRay, \u044F\u0434\u0440\u0430 \u0438 \u0441\u043F\u0438\u0441\u043A\u0438  (F5)",   // T_UPDATE
     L"Xray %hs",   // F_CORE_INFO
@@ -466,6 +566,50 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0412\u043A\u043B",   // L_ON
     L"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u0440\u043E\u043A\u0441\u0438 \u0434\u043B\u044F \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u0434\u043B\u044F Xray \u0438 sing-box  \u00B7  haos9cr",   // F_ABOUT
+    L"\u041F\u0440\u0430\u0432\u0438\u043B\u0430: %s",   // F_RULES_TITLE
+    L"\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u044E\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443 \u0438 \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u0440\u0438 \u0432\u044B\u0445\u043E\u0434\u0435 \u0441\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B",   // R_SUB
+    L"\u041E\u0431\u0449\u0435\u0435",   // SEC_R_GENERAL
+    L"\u041E\u0441\u0442\u0430\u043B\u044C\u043D\u043E\u0439 \u0442\u0440\u0430\u0444\u0438\u043A",   // S_R_BASE
+    L"\u0427\u0442\u043E \u0434\u0435\u043B\u0430\u0442\u044C \u0441 \u0442\u0440\u0430\u0444\u0438\u043A\u043E\u043C, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u043D\u0435 \u043F\u043E\u043F\u0430\u043B \u043D\u0438 \u043F\u043E\u0434 \u043E\u0434\u043D\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u043E \u043D\u0438\u0436\u0435",   // D_R_BASE
+    L"\u041F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F",   // SEC_R_APPS
+    L"\u041A\u0430\u043A\u0438\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u0447\u0435\u0440\u0435\u0437 VPN",   // S_R_APPMODE
+    L"\u0412\u0441\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F",   // C_APPS_ALL
+    L"\u0412\u0441\u0435, \u043A\u0440\u043E\u043C\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0445",   // C_APPS_EXCEPT
+    L"\u0422\u043E\u043B\u044C\u043A\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0435",   // C_APPS_ONLY
+    L"\u0412\u0441\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u043F\u043E\u0434\u0447\u0438\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u0440\u0430\u0432\u0438\u043B\u0430\u043C \u043D\u0438\u0436\u0435",   // D_APPS_ALL
+    L"\u0412\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u0432\u0441\u0435\u0433\u0434\u0430 \u0438\u0434\u0443\u0442 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E, \u043C\u0438\u043C\u043E VPN",   // D_APPS_EXCEPT
+    L"\u0427\u0435\u0440\u0435\u0437 VPN \u0438\u0434\u0443\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u044B\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F (\u043F\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u0430\u043C \u043D\u0438\u0436\u0435), \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u2014 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E",   // D_APPS_ONLY
+    L"\u0412\u044B\u0431\u043E\u0440 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u0439 \u0440\u0430\u0431\u043E\u0442\u0430\u0435\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u0440\u0438 \u0432\u043A\u043B\u044E\u0447\u0451\u043D\u043D\u043E\u043C TUN",   // W_APPS_TUN
+    L"\u0421\u043F\u0438\u0441\u043E\u043A \u043F\u0443\u0441\u0442, \u043F\u043E\u044D\u0442\u043E\u043C\u0443 \u0440\u0435\u0436\u0438\u043C \u043F\u043E\u043A\u0430 \u043D\u0438 \u043D\u0430 \u0447\u0442\u043E \u043D\u0435 \u0432\u043B\u0438\u044F\u0435\u0442",   // W_APPS_EMPTY
+    L"\u0418\u0437 \u0437\u0430\u043F\u0443\u0449\u0435\u043D\u043D\u044B\u0445\u2026",   // L_RUNNING
+    L"\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0444\u0430\u0439\u043B\u2026",   // L_BROWSE
+    L"\u0414\u043E\u0431\u0430\u0432\u0438\u0442\u044C",   // L_ADD
+    L"\u041A\u0430\u0442\u0435\u0433\u043E\u0440\u0438\u044F",   // L_CATEGORY
+    L"\u041F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B",   // L_PROGRAMS
+    L"\u0418\u043C\u044F \u043F\u0440\u043E\u0446\u0435\u0441\u0441\u0430, \u043D\u0430\u043F\u0440\u0438\u043C\u0435\u0440 Telegram.exe",   // P_APP
+    L"\u0414\u043E\u043C\u0435\u043D, IP, geosite:\u2026, port:\u2026",   // P_RULE
+    L"example.com  \u00B7  full:api.example.com  \u00B7  keyword:\u0441\u043B\u043E\u0432\u043E  \u00B7  geosite:youtube  \u00B7  1.2.3.0/24  \u00B7  geoip:telegram  \u00B7  port:443  \u00B7  udp  \u00B7  process:app.exe",   // H_RULE
+    L"\u041F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F \u043D\u0435 \u0432\u044B\u0431\u0440\u0430\u043D\u044B",   // S_APPS_EMPTY
+    L"\u041F\u0440\u0430\u0432\u0438\u043B \u043D\u0435\u0442",   // S_RULES_EMPTY
+    L"\u0427\u0435\u0440\u0435\u0437 VPN",   // SEC_R_PROXY
+    L"\u041D\u0430\u043F\u0440\u044F\u043C\u0443\u044E",   // SEC_R_DIRECT
+    L"\u0411\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u0442\u044C",   // SEC_R_BLOCK
+    L"\u0414\u043E\u043F\u043E\u043B\u043D\u0438\u0442\u0435\u043B\u044C\u043D\u043E",   // SEC_R_MORE
+    L"\u0420\u0435\u0434\u0430\u043A\u0442\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043A\u0430\u043A \u0442\u0435\u043A\u0441\u0442",   // S_R_TEXT
+    L"\u041E\u0442\u043A\u0440\u044B\u0432\u0430\u0435\u0442 \u0444\u0430\u0439\u043B \u0441\u043F\u0438\u0441\u043A\u0430 \u0432 \u0411\u043B\u043E\u043A\u043D\u043E\u0442\u0435, \u0441 \u043F\u043E\u0434\u0441\u043A\u0430\u0437\u043A\u043E\u0439 \u043F\u043E \u0444\u043E\u0440\u043C\u0430\u0442\u0443",   // D_R_TEXT
+    L"\u041F\u0440\u043E\u0447\u0438\u0435 \u0441\u0442\u0440\u043E\u043A\u0438 \u0444\u0430\u0439\u043B\u0430",   // S_R_OTHER
+    L"\u0422\u0430\u043A\u043E\u0435 \u043F\u0440\u0430\u0432\u0438\u043B\u043E \u043D\u0435 \u0440\u0430\u0441\u043F\u043E\u0437\u043D\u0430\u043D\u043E: %s",   // F_RULE_BAD
+    L"\u0423\u0436\u0435 \u0435\u0441\u0442\u044C \u0432 \u0441\u043F\u0438\u0441\u043A\u0435",   // M_RULE_DUP
+    L"\u042D\u0442\u043E \u043D\u0435 \u043F\u043E\u0445\u043E\u0436\u0435 \u043D\u0430 \u0438\u043C\u044F \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B",   // M_APP_BAD
+    L"\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0435 \u0441\u043F\u0438\u0441\u043A\u0438 \u043D\u0435 \u043C\u0435\u043D\u044F\u044E\u0442\u0441\u044F, \u043F\u043E\u044D\u0442\u043E\u043C\u0443 \u0441\u043E\u0437\u0434\u0430\u043D\u0430 \u043A\u043E\u043F\u0438\u044F: %s",   // F_PRESET_COPY
+    L"\u0420\u043E\u0441\u0441\u0438\u0439\u0441\u043A\u0438\u0435 \u0441\u0430\u0439\u0442\u044B",   // C_CAT_RU
+    L"\u0420\u0435\u043A\u043B\u0430\u043C\u0430 \u0438 \u0442\u0440\u0435\u043A\u0435\u0440\u044B",   // C_CAT_ADS
+    L"\u0423\u0431\u0440\u0430\u0442\u044C",   // T_REMOVE
+    L"\u0417\u0430\u043F\u0443\u0449\u0435\u043D\u043D\u044B\u0435 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u044F",   // S_PICK_TITLE
+    L"\u041D\u0430\u0436\u043C\u0438\u0442\u0435 \u043D\u0430 \u043F\u0440\u0438\u043B\u043E\u0436\u0435\u043D\u0438\u0435, \u0447\u0442\u043E\u0431\u044B \u0434\u043E\u0431\u0430\u0432\u0438\u0442\u044C \u0435\u0433\u043E \u0432 \u0441\u043F\u0438\u0441\u043E\u043A, \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E \u2014 \u0447\u0442\u043E\u0431\u044B \u0443\u0431\u0440\u0430\u0442\u044C. \u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0438\u0434\u0443\u0442 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0441 \u043E\u043A\u043D\u0430\u043C\u0438.",   // D_PICK
+    L"\u041F\u043E\u0438\u0441\u043A",   // P_FILTER
+    L"\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C",   // L_REFRESH
+    L"\u041D\u0438\u0447\u0435\u0433\u043E \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u043E",   // S_PICK_EMPTY
     L"\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B",   // S_PAGE_TITLE
     L"\u041D\u0430\u0437\u0430\u0434  (Esc)",   // T_BACK
     L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435",   // SEC_CONNECTION
@@ -541,5 +685,5 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0412\u044B\u0445\u043E\u0434",   // TR_EXIT
     L"NineRay: \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043E (%s)",   // F_TIP_ON
     L"NineRay: \u043D\u0435 \u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043E",   // TIP_OFF
-    L"# \u0421\u043F\u0438\u0441\u043E\u043A \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0446\u0438\u0438 NineRay. \u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0444\u0430\u0439\u043B, \u0438 \u043E\u043D \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u0441\u044F \u0441\u0430\u043C.\n#\n# base: \u0447\u0442\u043E \u0434\u0435\u043B\u0430\u0442\u044C \u0441\u043E \u0432\u0441\u0435\u043C \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u043C \u0442\u0440\u0430\u0444\u0438\u043A\u043E\u043C\n#   blocked    \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440 \u0442\u043E\u043B\u044C\u043A\u043E \u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u043E\u0435 \u0432 \u0420\u0424\n#   except-ru  \u0432\u0441\u0451 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440, \u043A\u0440\u043E\u043C\u0435 \u0440\u043E\u0441\u0441\u0438\u0439\u0441\u043A\u0438\u0445 \u0441\u0430\u0439\u0442\u043E\u0432\n#   all        \u0432\u0441\u0451 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440\n#   direct     \u0432\u0441\u0451 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E (\u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u0430 \u043D\u0438\u0436\u0435)\nbase = {base}\n#\n# \u0421\u0435\u043A\u0446\u0438\u0438: [proxy] \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440, [direct] \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E, [block] \u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u0442\u044C.\n# \u041E\u043D\u0438 \u0433\u043B\u0430\u0432\u043D\u0435\u0435 base; \u043F\u0440\u043E\u0432\u0435\u0440\u044F\u044E\u0442\u0441\u044F \u0432 \u043F\u043E\u0440\u044F\u0434\u043A\u0435 block, direct, proxy.\n# \u041E\u0434\u043D\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u043E \u043D\u0430 \u0441\u0442\u0440\u043E\u043A\u0443; \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0443\u0441\u043B\u043E\u0432\u0438\u0439 \u0447\u0435\u0440\u0435\u0437 \u043F\u0440\u043E\u0431\u0435\u043B \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u043A\u0430\u043A \u00AB\u0418\u00BB:\n#   example.com            \u0434\u043E\u043C\u0435\u043D \u0438 \u0432\u0441\u0435 \u0435\u0433\u043E \u043F\u043E\u0434\u0434\u043E\u043C\u0435\u043D\u044B\n#   full:api.example.com   \u0442\u043E\u043B\u044C\u043A\u043E \u044D\u0442\u043E\u0442 \u0430\u0434\u0440\u0435\u0441\n#   keyword:torrent        \u0432\u0441\u0435 \u0434\u043E\u043C\u0435\u043D\u044B, \u0433\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u0442\u0441\u044F \u0441\u043B\u043E\u0432\u043E\n#   regexp:^ads\\.          \u0440\u0435\u0433\u0443\u043B\u044F\u0440\u043D\u043E\u0435 \u0432\u044B\u0440\u0430\u0436\u0435\u043D\u0438\u0435\n#   geosite:youtube        \u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u0441\u043F\u0438\u0441\u043E\u043A (discord, openai, google, meta, ...)\n#   1.2.3.4   10.0.0.0/8   geoip:telegram\n#   process:steam.exe      \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u0430 (\u0440\u0435\u0433\u0438\u0441\u0442\u0440 \u0431\u0443\u043A\u0432 \u0432\u0430\u0436\u0435\u043D)\n#   port:443   port:27000-27100   port:80,443\n#   tcp   udp              \u0442\u0438\u043F \u0442\u0440\u0430\u0444\u0438\u043A\u0430\n#   example.com port:443   \u043F\u0440\u0438\u043C\u0435\u0440 \u00AB\u0418\u00BB: \u0434\u043E\u043C\u0435\u043D, \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 443 \u043F\u043E\u0440\u0442\u0443\n#\n# \u0421\u0442\u0440\u043E\u043A\u0438 \u0432 \u0441\u0442\u0438\u043B\u0435 Clash \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u0432 \u043B\u044E\u0431\u043E\u043C \u043C\u0435\u0441\u0442\u0435 \u0444\u0430\u0439\u043B\u0430:\n#   DOMAIN-SUFFIX,t.me,PROXY\n#   IP-CIDR,91.108.4.0/22,PROXY,no-resolve\n#   PROCESS-NAME,steam.exe,DIRECT\n#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n#   MATCH,DIRECT           \u0437\u0430\u043C\u0435\u043D\u044F\u0435\u0442 base: \u0432\u0441\u0451 \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u043E\u0435 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E\n\n[proxy]\n\n[direct]\n\n[block]\n",   // ROUTING_TEMPLATE
+    L"# \u0421\u043F\u0438\u0441\u043E\u043A \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0438\u0437\u0430\u0446\u0438\u0438 NineRay. \u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0444\u0430\u0439\u043B, \u0438 \u043E\u043D \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u0441\u044F \u0441\u0430\u043C.\n#\n# base: \u0447\u0442\u043E \u0434\u0435\u043B\u0430\u0442\u044C \u0441\u043E \u0432\u0441\u0435\u043C \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u043C \u0442\u0440\u0430\u0444\u0438\u043A\u043E\u043C\n#   blocked    \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440 \u0442\u043E\u043B\u044C\u043A\u043E \u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u043E\u0435 \u0432 \u0420\u0424\n#   except-ru  \u0432\u0441\u0451 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440, \u043A\u0440\u043E\u043C\u0435 \u0440\u043E\u0441\u0441\u0438\u0439\u0441\u043A\u0438\u0445 \u0441\u0430\u0439\u0442\u043E\u0432\n#   all        \u0432\u0441\u0451 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440\n#   direct     \u0432\u0441\u0451 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E (\u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u0430 \u043D\u0438\u0436\u0435)\nbase = {base}\n#\n# apps: \u043A\u0430\u043A\u0438\u0435 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u0447\u0435\u0440\u0435\u0437 VPN (\u043D\u0443\u0436\u0435\u043D \u0432\u043A\u043B\u044E\u0447\u0451\u043D\u043D\u044B\u0439 TUN)\n#   all     \u0432\u0441\u0435 \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u043F\u043E\u0434\u0447\u0438\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u0440\u0430\u0432\u0438\u043B\u0430\u043C\n#   except  \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0438\u0437 [apps] \u0432\u0441\u0435\u0433\u0434\u0430 \u0438\u0434\u0443\u0442 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E\n#   only    \u0447\u0435\u0440\u0435\u0437 VPN \u0438\u0434\u0443\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u044B \u0438\u0437 [apps] (\u043F\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u0430\u043C), \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u044B\u0435 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E\napps = all\n#\n# \u0421\u0435\u043A\u0446\u0438\u0438: [proxy] \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440, [direct] \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E, [block] \u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u0442\u044C.\n# \u041E\u043D\u0438 \u0433\u043B\u0430\u0432\u043D\u0435\u0435 base; \u043F\u0440\u043E\u0432\u0435\u0440\u044F\u044E\u0442\u0441\u044F \u0432 \u043F\u043E\u0440\u044F\u0434\u043A\u0435 block, direct, proxy.\n# \u041E\u0434\u043D\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u043E \u043D\u0430 \u0441\u0442\u0440\u043E\u043A\u0443; \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u043E \u0443\u0441\u043B\u043E\u0432\u0438\u0439 \u0447\u0435\u0440\u0435\u0437 \u043F\u0440\u043E\u0431\u0435\u043B \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u043A\u0430\u043A \u00AB\u0418\u00BB:\n#   example.com            \u0434\u043E\u043C\u0435\u043D \u0438 \u0432\u0441\u0435 \u0435\u0433\u043E \u043F\u043E\u0434\u0434\u043E\u043C\u0435\u043D\u044B\n#   full:api.example.com   \u0442\u043E\u043B\u044C\u043A\u043E \u044D\u0442\u043E\u0442 \u0430\u0434\u0440\u0435\u0441\n#   keyword:torrent        \u0432\u0441\u0435 \u0434\u043E\u043C\u0435\u043D\u044B, \u0433\u0434\u0435 \u0432\u0441\u0442\u0440\u0435\u0447\u0430\u0435\u0442\u0441\u044F \u0441\u043B\u043E\u0432\u043E\n#   regexp:^ads\\.          \u0440\u0435\u0433\u0443\u043B\u044F\u0440\u043D\u043E\u0435 \u0432\u044B\u0440\u0430\u0436\u0435\u043D\u0438\u0435\n#   geosite:youtube        \u0433\u043E\u0442\u043E\u0432\u044B\u0439 \u0441\u043F\u0438\u0441\u043E\u043A (discord, openai, google, meta, ...)\n#   1.2.3.4   10.0.0.0/8   geoip:telegram\n#   process:steam.exe      \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C\u0430 (\u0440\u0435\u0433\u0438\u0441\u0442\u0440 \u0431\u0443\u043A\u0432 \u0432\u0430\u0436\u0435\u043D)\n#   port:443   port:27000-27100   port:80,443\n#   tcp   udp              \u0442\u0438\u043F \u0442\u0440\u0430\u0444\u0438\u043A\u0430\n#   example.com port:443   \u043F\u0440\u0438\u043C\u0435\u0440 \u00AB\u0418\u00BB: \u0434\u043E\u043C\u0435\u043D, \u0442\u043E\u043B\u044C\u043A\u043E \u043D\u0430 443 \u043F\u043E\u0440\u0442\u0443\n#\n# \u0421\u0442\u0440\u043E\u043A\u0438 \u0432 \u0441\u0442\u0438\u043B\u0435 Clash \u0440\u0430\u0431\u043E\u0442\u0430\u044E\u0442 \u0432 \u043B\u044E\u0431\u043E\u043C \u043C\u0435\u0441\u0442\u0435 \u0444\u0430\u0439\u043B\u0430:\n#   DOMAIN-SUFFIX,t.me,PROXY\n#   IP-CIDR,91.108.4.0/22,PROXY,no-resolve\n#   PROCESS-NAME,steam.exe,DIRECT\n#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n#   MATCH,DIRECT           \u0437\u0430\u043C\u0435\u043D\u044F\u0435\u0442 base: \u0432\u0441\u0451 \u043E\u0441\u0442\u0430\u043B\u044C\u043D\u043E\u0435 \u043D\u0430\u043F\u0440\u044F\u043C\u0443\u044E\n\n[apps]\n\n[proxy]\n\n[direct]\n\n[block]\n",   // ROUTING_TEMPLATE
 };

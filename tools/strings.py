@@ -36,6 +36,7 @@ STRINGS = [
     ("MA_DUP",         "Duplicate",                                "Дублировать"),
     ("MA_RENAME",      "Rename",                                   "Переименовать"),
     ("MA_EDIT",        "Edit rules…",                              "Изменить правила…"),
+    ("MA_TEXT",        "Open in Notepad",                          "Открыть в Блокноте"),
     ("MA_DELETE",      "Delete",                                   "Удалить"),
     ("MA_DELETE_Q",    "Delete for good?",                         "Точно удалить?"),
     ("MA_FOLDER",      "Open the lists folder",                    "Открыть папку со списками"),
@@ -66,6 +67,12 @@ STRINGS = [
     ("L_CLOSE",        "Close",                                    "Закрыть"),
     ("S_LOG_EMPTY",    "Nothing here yet",                         "Пока пусто"),
     ("F_LOG_START",    "--- starting %s: %s ---",                  "--- запуск %s: %s ---"),
+    ("F_LOG_OTHER_VPN", "--- another VPN client is running: %s. Two TUN clients at once break each other's routes",
+                        "--- запущен другой VPN-клиент: %s. Два TUN-клиента одновременно ломают друг другу маршруты"),
+    ("F_OTHER_VPN",    "Close %s first: two VPN clients at once conflict",
+                       "Сначала закрой %s: два VPN-клиента одновременно конфликтуют"),
+    ("LOG_TUN_BUSY",   "--- the previous TUN adapter is still being removed, starting anyway",
+                       "--- прежний TUN-адаптер ещё удаляется, запускаю всё равно"),
     ("LOG_STOP",       "--- stopped ---",                          "--- остановлено ---"),
 
     # --- bottom bar / updates ----------------------------------------------------------
@@ -131,6 +138,60 @@ STRINGS = [
                        "NineRay %hs  ·  оболочка для Xray и sing-box  ·  haos9cr"),
 
     # --- settings page ---------------------------------------------------------------------
+    # --- rules editor ------------------------------------------------------------------
+    ("F_RULES_TITLE",  "Rules: %s",                                "Правила: %s"),
+    ("R_SUB",          "Changes are saved right away and applied when you leave this page",
+                       "Изменения сохраняются сразу и применяются при выходе со страницы"),
+    ("SEC_R_GENERAL",  "General",                                  "Общее"),
+    ("S_R_BASE",       "Everything else",                          "Остальной трафик"),
+    ("D_R_BASE",       "What happens to traffic that no rule below matches",
+                       "Что делать с трафиком, который не попал ни под одно правило ниже"),
+    ("SEC_R_APPS",     "Apps",                                     "Приложения"),
+    ("S_R_APPMODE",    "Which apps use the VPN",                   "Какие приложения работают через VPN"),
+    ("C_APPS_ALL",     "All apps",                                 "Все приложения"),
+    ("C_APPS_EXCEPT",  "All except the selected",                  "Все, кроме выбранных"),
+    ("C_APPS_ONLY",    "Only the selected",                        "Только выбранные"),
+    ("D_APPS_ALL",     "Every app follows the rules below",        "Все приложения подчиняются правилам ниже"),
+    ("D_APPS_EXCEPT",  "The selected apps always go direct, bypassing the VPN",
+                       "Выбранные приложения всегда идут напрямую, мимо VPN"),
+    ("D_APPS_ONLY",    "Only the selected apps use the VPN (by the rules below); all others go direct",
+                       "Через VPN идут только выбранные приложения (по правилам ниже), остальные — напрямую"),
+    ("W_APPS_TUN",     "Choosing apps works only with TUN on",     "Выбор приложений работает только при включённом TUN"),
+    ("W_APPS_EMPTY",   "The list is empty, so this mode does nothing yet",
+                       "Список пуст, поэтому режим пока ни на что не влияет"),
+    ("L_RUNNING",      "Running apps…",                            "Из запущенных…"),
+    ("L_BROWSE",       "Choose a file…",                           "Выбрать файл…"),
+    ("L_ADD",          "Add",                                      "Добавить"),
+    ("L_CATEGORY",     "Category",                                 "Категория"),
+    ("L_PROGRAMS",     "Programs",                                 "Программы"),
+    ("P_APP",          "Process name, e.g. Telegram.exe",          "Имя процесса, например Telegram.exe"),
+    ("P_RULE",         "Domain, IP, geosite:…, port:…",            "Домен, IP, geosite:…, port:…"),
+    ("H_RULE",         "example.com  ·  full:api.example.com  ·  keyword:word  ·  geosite:youtube  ·  1.2.3.0/24  ·  geoip:telegram  ·  port:443  ·  udp  ·  process:app.exe",
+                       "example.com  ·  full:api.example.com  ·  keyword:слово  ·  geosite:youtube  ·  1.2.3.0/24  ·  geoip:telegram  ·  port:443  ·  udp  ·  process:app.exe"),
+    ("S_APPS_EMPTY",   "No apps selected",                         "Приложения не выбраны"),
+    ("S_RULES_EMPTY",  "No rules",                                 "Правил нет"),
+    ("SEC_R_PROXY",    "Through the VPN",                          "Через VPN"),
+    ("SEC_R_DIRECT",   "Direct",                                   "Напрямую"),
+    ("SEC_R_BLOCK",    "Blocked",                                  "Блокировать"),
+    ("SEC_R_MORE",     "More",                                     "Дополнительно"),
+    ("S_R_TEXT",       "Edit as text",                             "Редактировать как текст"),
+    ("D_R_TEXT",       "Opens the list file in Notepad, with format help",
+                       "Открывает файл списка в Блокноте, с подсказкой по формату"),
+    ("S_R_OTHER",      "Other lines in the file",                  "Прочие строки файла"),
+    ("F_RULE_BAD",     "Not a rule this list understands: %s",     "Такое правило не распознано: %s"),
+    ("M_RULE_DUP",     "Already in the list",                      "Уже есть в списке"),
+    ("M_APP_BAD",      "That doesn't look like a program name",    "Это не похоже на имя программы"),
+    ("F_PRESET_COPY",  "Built-in lists can't be changed, so this is a copy: %s",
+                       "Встроенные списки не меняются, поэтому создана копия: %s"),
+    ("C_CAT_RU",       "Russian sites",                            "Российские сайты"),
+    ("C_CAT_ADS",      "Ads and trackers",                         "Реклама и трекеры"),
+    ("T_REMOVE",       "Remove",                                   "Убрать"),
+    ("S_PICK_TITLE",   "Running apps",                             "Запущенные приложения"),
+    ("D_PICK",         "Click an app to add it to the list, click again to remove it. Apps with windows come first.",
+                       "Нажмите на приложение, чтобы добавить его в список, повторно — чтобы убрать. Сначала идут программы с окнами."),
+    ("P_FILTER",       "Search",                                   "Поиск"),
+    ("L_REFRESH",      "Refresh",                                  "Обновить"),
+    ("S_PICK_EMPTY",   "Nothing found",                            "Ничего не найдено"),
     ("S_PAGE_TITLE",   "Settings",                                 "Параметры"),
     ("T_BACK",         "Back  (Esc)",                              "Назад  (Esc)"),
     ("SEC_CONNECTION", "Connection",                               "Подключение"),
@@ -222,6 +283,12 @@ STRINGS = [
      "#   direct     everything direct (only the rules below use the server)\n"
      "base = {base}\n"
      "#\n"
+     "# apps: which programs use the VPN (works with TUN on)\n"
+     "#   all     every program follows the rules\n"
+     "#   except  programs listed under [apps] always go direct\n"
+     "#   only    only programs under [apps] use the VPN (by the rules), the rest go direct\n"
+     "apps = all\n"
+     "#\n"
      "# Sections: [proxy] through the server, [direct] bypass it, [block] drop.\n"
      "# They take priority over base; checked in this order: block, direct, proxy.\n"
      "# One rule per line; several conditions on one line separated by spaces mean AND:\n"
@@ -243,6 +310,8 @@ STRINGS = [
      "#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n"
      "#   MATCH,DIRECT           replaces base: everything else goes direct\n"
      "\n"
+     "[apps]\n"
+     "\n"
      "[proxy]\n"
      "\n"
      "[direct]\n"
@@ -256,6 +325,12 @@ STRINGS = [
      "#   all        всё через сервер\n"
      "#   direct     всё напрямую (через сервер только правила ниже)\n"
      "base = {base}\n"
+     "#\n"
+     "# apps: какие программы работают через VPN (нужен включённый TUN)\n"
+     "#   all     все программы подчиняются правилам\n"
+     "#   except  программы из [apps] всегда идут напрямую\n"
+     "#   only    через VPN идут только программы из [apps] (по правилам), остальные напрямую\n"
+     "apps = all\n"
      "#\n"
      "# Секции: [proxy] через сервер, [direct] напрямую, [block] блокировать.\n"
      "# Они главнее base; проверяются в порядке block, direct, proxy.\n"
@@ -277,6 +352,8 @@ STRINGS = [
      "#   PROCESS-NAME,steam.exe,DIRECT\n"
      "#   AND,((DST-PORT,443),(NETWORK,UDP)),REJECT\n"
      "#   MATCH,DIRECT           заменяет base: всё остальное напрямую\n"
+     "\n"
+     "[apps]\n"
      "\n"
      "[proxy]\n"
      "\n"

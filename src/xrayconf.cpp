@@ -145,8 +145,11 @@ std::string build(const Options& o) {
 
     // --- routing ------------------------------------------------------------------
     std::vector<std::string> rules;
+    std::string onlyApps;   // set below: appended to every rule that goes to the server
     auto rule = [&](const std::string& match, const char* out) {
-        rules.push_back("{" + match + ",\"outboundTag\":\"" + out + "\"}");
+        std::string m = match;
+        if (!onlyApps.empty() && strcmp(out, "proxy") == 0 && m.find("\"process\"") == std::string::npos) m += onlyApps;
+        rules.push_back("{" + m + ",\"outboundTag\":\"" + out + "\"}");
     };
     if (n.tun) rule("\"inboundTag\":[\"tun-in\"],\"port\":\"53\"", "dns-out");        // system DNS -> Xray DNS
     rule("\"inboundTag\":[\"dns-in\"],\"ip\":[" + jstr(rem.ip) + "]", "proxy");         // DoH through the server
@@ -155,6 +158,13 @@ std::string build(const Options& o) {
          "\"100.64.0.0/10\",\"224.0.0.0/4\",\"255.255.255.255/32\",\"::1/128\",\"fc00::/7\",\"fe80::/10\",\"ff00::/8\"]",
          "direct");
     if (n.blockAds) rule("\"domain\":[\"ext:rf-geosite.dat:category-ads-all\"]", "block");
+
+    // Programs: "except" sends them direct before any other rule; "only" adds the
+    // program condition to every rule that would use the server (see 'rule' below).
+    std::vector<std::string> appProcs;
+    for (auto& a : L.apps) appProcs.push_back(mapProcess(a));
+    if (L.appMode == APPS_EXCEPT && !appProcs.empty()) rule("\"process\":" + jarr(appProcs), "direct");
+    if (L.appMode == APPS_ONLY && !appProcs.empty()) onlyApps = ",\"process\":" + jarr(appProcs);
 
     // User rules. In Xray every field of a rule must match, so a line with both
     // names and addresses becomes two rules (names OR addresses, AND the rest).
@@ -198,6 +208,7 @@ std::string build(const Options& o) {
     }
     if (L.finalAction >= 0) fallback = outTag(L.finalAction);
     rule("\"network\":\"tcp,udp\"", fallback);
+    if (!onlyApps.empty() && strcmp(fallback, "proxy") == 0) rule("\"network\":\"tcp,udp\"", "direct");   // other programs
 
     std::string routing = "\"routing\":{\"domainStrategy\":\"IPIfNonMatch\",\"rules\":[";
     for (size_t i = 0; i < rules.size(); ++i) { if (i) routing += ","; routing += rules[i]; }

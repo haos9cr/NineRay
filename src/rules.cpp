@@ -58,6 +58,30 @@ int baseFromKey(const std::string& k) {
     return -1;
 }
 
+static const char* appModeKey(int m) {
+    return m == APPS_EXCEPT ? "except" : m == APPS_ONLY ? "only" : "all";
+}
+
+static int appModeFromKey(const std::string& k) {
+    std::string l = lowerStr(trim(k));
+    if (l == "all") return APPS_ALL;
+    if (l == "except" || l == "bypass" || l == "direct") return APPS_EXCEPT;
+    if (l == "only" || l == "proxy") return APPS_ONLY;
+    return -1;
+}
+
+std::string appName(const std::string& in) {
+    std::string s = trim(in);
+    if (s.size() >= 2 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0]) s = trim(s.substr(1, s.size() - 2));
+    if (startsWith(lowerStr(s), "process:")) s = trim(s.substr(8));
+    size_t slash = s.find_last_of("\\/");
+    if (slash != std::string::npos) s = s.substr(slash + 1);
+    s = trim(s);
+    if (s.empty() || s.size() > 120) return "";
+    for (char ch : s) if ((unsigned char)ch < 32 || strchr("<>:\"|?*,", ch)) return "";
+    return s;
+}
+
 // --- single conditions ---------------------------------------------------------
 static bool looksLikeIp(const std::string& s) {
     if (s.empty()) return false;
@@ -245,6 +269,8 @@ static bool simple(const Rule& r) {
     return kinds == 1;
 }
 
+static const int kSecApps = 100;
+
 void parse(const std::string& textIn, List& out, int defaultBase) {
     out = List();
     out.base = defaultBase;
@@ -271,21 +297,40 @@ void parse(const std::string& textIn, List& out, int defaultBase) {
         if (line.empty()) { if (e >= text.size()) break; continue; }
 
         std::string l = lowerStr(line);
-        if (startsWith(l, "base") && (l.find('=') != std::string::npos || l.find(':') != std::string::npos)) {
+        if ((startsWith(l, "base") || startsWith(l, "apps")) && (l.find('=') != std::string::npos || l.find(':') != std::string::npos)) {
             size_t sep = l.find_first_of("=:");
-            if (trim(l.substr(0, sep)) == "base") {
+            std::string key = trim(l.substr(0, sep));
+            if (key == "base") {
                 int b = baseFromKey(l.substr(sep + 1));
                 if (b >= 0) out.base = b; else out.badLines.push_back(lineNo);
+                if (e >= text.size()) break;
+                continue;
+            }
+            if (key == "apps") {
+                int m = appModeFromKey(l.substr(sep + 1));
+                if (m >= 0) out.appMode = m; else out.badLines.push_back(lineNo);
                 if (e >= text.size()) break;
                 continue;
             }
         }
         if (l.front() == '[' && l.back() == ']') {
             std::string sec = trim(l.substr(1, l.size() - 2));
-            if (sec == "proxy") section = ACT_PROXY;
+            if (sec == "apps") section = kSecApps;
+            else if (sec == "proxy") section = ACT_PROXY;
             else if (sec == "direct") section = ACT_DIRECT;
             else if (sec == "block" || sec == "reject") section = ACT_BLOCK;
             else { section = -1; out.badLines.push_back(lineNo); }
+            if (e >= text.size()) break;
+            continue;
+        }
+        if (section == kSecApps) {
+            std::string a = appName(line);
+            if (a.empty()) out.badLines.push_back(lineNo);
+            else {
+                bool dup = false;
+                for (auto& x : out.apps) if (lowerStr(x) == lowerStr(a)) dup = true;
+                if (!dup) out.apps.push_back(a);
+            }
             if (e >= text.size()) break;
             continue;
         }
@@ -333,6 +378,90 @@ void parse(const std::string& textIn, List& out, int defaultBase) {
         if (!ip.ip.empty()) out.rules.push_back(ip);
         if (!proc.process.empty()) out.rules.push_back(proc);
     }
+}
+
+// --- editor document -------------------------------------------------------------
+static std::string stripComment(const std::string& in) {
+    std::string line = in;
+    for (size_t i = 0; i < line.size(); ++i)
+        if (line[i] == '#' && (i == 0 || isspace((unsigned char)line[i - 1]))) { line = line.substr(0, i); break; }
+    return trim(line);
+}
+
+void parseDoc(const std::string& textIn, Doc& d) {
+    d = Doc();
+    List keys;   // base / apps / [apps] come from the real parser
+    parse(textIn, keys, BASE_BLOCKED);
+    d.base = keys.base;
+    d.appMode = keys.appMode;
+    d.apps = keys.apps;
+
+    std::string text = textIn;
+    if (startsWith(text, "\xEF\xBB\xBF")) text = text.substr(3);
+    int section = -1;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t e = text.find('\n', pos);
+        if (e == std::string::npos) e = text.size();
+        std::string line = stripComment(text.substr(pos, e - pos));
+        pos = e + 1;
+        if (!line.empty()) {
+            std::string l = lowerStr(line);
+            size_t sep = l.find_first_of("=:");
+            std::string key = sep == std::string::npos ? "" : trim(l.substr(0, sep));
+            if ((key == "base" || key == "apps") && l.find('[') == std::string::npos) {
+                // handled by parse()
+            } else if (l.front() == '[' && l.back() == ']') {
+                std::string sec = trim(l.substr(1, l.size() - 2));
+                section = sec == "apps" ? kSecApps : sec == "proxy" ? ACT_PROXY : sec == "direct" ? ACT_DIRECT
+                        : (sec == "block" || sec == "reject") ? ACT_BLOCK : -1;
+            } else if (section == kSecApps) {
+                // handled by parse()
+            } else {
+                size_t comma = line.find(',');
+                if (comma != std::string::npos && isClashType(line.substr(0, comma))) {
+                    std::string type = upperStr(trim(line.substr(0, comma)));
+                    List t;
+                    if (type != "MATCH" && type != "FINAL" && parseClash(line, section >= 0 && section < ACT_COUNT ? section : -1, t) &&
+                        t.rules.size() == 1)
+                        d.lines[t.rules[0].action].push_back(line);
+                    else
+                        d.other.push_back(line);
+                } else if (section >= 0 && section < ACT_COUNT) {
+                    d.lines[section].push_back(line);
+                } else {
+                    d.other.push_back(line);
+                }
+            }
+        }
+        if (e >= text.size()) break;
+    }
+}
+
+std::string writeDoc(const Doc& d, const std::string& header) {
+    std::string t = header;
+    if (!t.empty() && t.back() != '\n') t += "\n";
+    t += std::string("base = ") + baseKey(d.base) + "\n";
+    t += std::string("apps = ") + appModeKey(d.appMode) + "\n";
+    for (auto& o : d.other) t += o + "\n";
+    t += "\n[apps]\n";
+    for (auto& a : d.apps) t += a + "\n";
+    static const char* names[ACT_COUNT] = { "proxy", "direct", "block" };
+    for (int s = 0; s < ACT_COUNT; ++s) {
+        t += std::string("\n[") + names[s] + "]\n";
+        for (auto& l : d.lines[s]) t += l + "\n";
+    }
+    std::string out = "\xEF\xBB\xBF";   // Notepad-friendly: BOM + CRLF
+    for (char ch : t) { if (ch == '\n') out += '\r'; out += ch; }
+    return out;
+}
+
+bool validRule(const std::string& line) {
+    std::string l = trim(line);
+    if (l.empty() || l.find('\n') != std::string::npos || l[0] == '[' || l[0] == '#') return false;
+    List t;
+    parse("[proxy]\n" + l, t, BASE_BLOCKED);
+    return t.badLines.empty() && (!t.rules.empty() || t.finalAction >= 0);
 }
 
 void collectGeo(const List& l, std::vector<std::string>& geosite, std::vector<std::string>& geoip) {

@@ -93,6 +93,21 @@ std::string build(const Options& o) {
     };
     std::vector<std::string> routeRules, dnsRules;
 
+    // Programs (see rules.h): names with ".exe" for process_name.
+    std::vector<std::string> appNames;
+    for (auto a : L.apps) {
+        std::string l = a;
+        for (auto& c : l) c = (char)tolower((unsigned char)c);
+        if (l.size() < 4 || l.compare(l.size() - 4, 4, ".exe") != 0) a += ".exe";
+        appNames.push_back(a);
+    }
+    const bool onlyApps = L.appMode == APPS_ONLY && !appNames.empty();
+    const std::string appCond = "\"process_name\":" + jarr(appNames);
+    // "only": every rule that would use the server also needs one of the programs
+    auto proxyCond = [&](int act, bool hasProcess) -> std::string {
+        return (onlyApps && act == ACT_PROXY && !hasProcess) ? "," + appCond : "";
+    };
+
     // --- user rules -> route rules -------------------------------------------------
     // A sing-box default rule ORs names with addresses and ANDs everything else,
     // but rule-sets are a separate "AND" field: keep each kind in its own rule.
@@ -133,6 +148,7 @@ std::string build(const Options& o) {
             std::string body = match;
             if (!cond.empty()) body += (body.empty() ? "" : ",") + cond;
             if (body.empty()) return;
+            body += proxyCond(r.action, !r.process.empty());
             routeRules.push_back("{" + body + "," + act + "}");
         };
 
@@ -218,13 +234,14 @@ std::string build(const Options& o) {
     rr.push_back("{\"port\":[53],\"action\":\"hijack-dns\"}");
     rr.push_back("{\"ip_is_private\":true,\"action\":\"route\",\"outbound\":\"direct\"}");
     if (n.blockAds) rr.push_back("{\"rule_set\":[\"geosite-category-ads-all\"],\"action\":\"reject\"}");
+    if (L.appMode == APPS_EXCEPT && !appNames.empty()) rr.push_back("{" + appCond + "," + actionJson(ACT_DIRECT) + "}");
     for (auto& r : routeRules) rr.push_back(r);
     int fin = ACT_PROXY;
     switch (L.base) {
         case BASE_BLOCKED:
             // blocked in Russia, plus YouTube (throttled rather than blocked, so not in the lists)
-            rr.push_back("{\"rule_set\":[\"geosite-ru-blocked\",\"geosite-youtube\"]," + actionJson(ACT_PROXY) + "}");
-            rr.push_back("{\"rule_set\":[\"geoip-ru-blocked\"]," + actionJson(ACT_PROXY) + "}");
+            rr.push_back("{\"rule_set\":[\"geosite-ru-blocked\",\"geosite-youtube\"]" + proxyCond(ACT_PROXY, false) + "," + actionJson(ACT_PROXY) + "}");
+            rr.push_back("{\"rule_set\":[\"geoip-ru-blocked\"]" + proxyCond(ACT_PROXY, false) + "," + actionJson(ACT_PROXY) + "}");
             fin = ACT_DIRECT;
             break;
         case BASE_EXCEPT_RU:
@@ -236,7 +253,11 @@ std::string build(const Options& o) {
     }
     if (L.finalAction >= 0) fin = L.finalAction;
     // the catch-all is a rule (not route.final) so direct traffic can carry route options
-    rr.push_back("{\"network\":[\"tcp\",\"udp\"]," + actionJson(fin) + "}");
+    rr.push_back("{\"network\":[\"tcp\",\"udp\"]" + proxyCond(fin, false) + "," + actionJson(fin) + "}");
+    if (onlyApps && fin == ACT_PROXY) {   // the other programs
+        rr.push_back("{\"network\":[\"tcp\",\"udp\"]," + actionJson(ACT_DIRECT) + "}");
+        fin = ACT_DIRECT;
+    }
 
     std::string sets;
     for (auto& s : neededRuleSets(L, n.blockAds)) {

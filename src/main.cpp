@@ -39,6 +39,8 @@
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
+#include <tlhelp32.h>
+#include <commdlg.h>
 
 #include <string>
 #include <vector>
@@ -72,6 +74,8 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "version.lib")
 
 // --- DWM attribute ids (numeric: older SDK headers may lack them) -----------
 static const DWORD kDwmCloak              = 13;
@@ -149,10 +153,12 @@ enum ButtonId {
     BID_SETTINGS, BID_POWER, BID_ROUTE, BID_ROUTE_MORE, BID_MENU_ITEM, BID_PASTE,
     BID_PROFILE, BID_RENAME, BID_DELETE, BID_LOG, BID_LOG_CLOSE, BID_UPDATE,
     BID_BACK, BID_TUN, BID_SET_TOGGLE, BID_SET_COMBO, BID_SET_ACTION,   // settings page: index = SetId / SetAction
+    BID_FIELD, BID_RULE_ADD, BID_RULE_DEL, BID_RULE_COMBO, BID_RULE_CAT,  // rules page
+    BID_APPS_RUNNING, BID_APPS_BROWSE, BID_RULES_TEXT, BID_PROC, BID_PICK_REFRESH,
 };
 enum Group { GRP_BAR = 0, GRP_MAIN, GRP_LIST, GRP_PAGE, GRP_MENU };
-enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING };
-enum EditTarget { EDIT_PROFILE = 0, EDIT_ROUTE };
+enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING, MENU_RULE, MENU_CAT };
+enum EditTarget { EDIT_PROFILE = 0, EDIT_ROUTE, EDIT_FIELD };
 
 struct MenuItem {
     std::wstring text;
@@ -177,6 +183,22 @@ struct Button {
 };
 
 struct PageRow { D2D1_RECT_F r; wchar_t icon; std::wstring title, desc; };   // settings page card
+
+struct ListRow {                  // a line on the rules page (or a muted note)
+    D2D1_RECT_F r{};
+    std::wstring text;
+    wchar_t icon = 0;
+    bool mono = false, bad = false, note = false;
+};
+
+struct ProcInfo {                 // running-apps picker
+    std::wstring name, path, desc;
+    bool window = false;
+    std::vector<uint32_t> px;     // 32x32 premultiplied BGRA icon
+    ID2D1Bitmap* bmp = nullptr;
+};
+
+enum FieldId { FLD_APP = 0, FLD_PROXY, FLD_DIRECT, FLD_BLOCK, FLD_FILTER, FLD_COUNT };
 
 enum ItemKind { SI_TEXT = 0, SI_LINE };
 struct Item {
@@ -231,7 +253,7 @@ struct App {
     ID2D1SolidColorBrush* brush = nullptr;
     IDWriteTextFormat *fText = nullptr, *fSmall = nullptr, *fTrim = nullptr, *fStrong = nullptr;
     IDWriteTextFormat *fHead = nullptr, *fTitle = nullptr, *fIcon = nullptr, *fIconSm = nullptr;
-    IDWriteTextFormat *fBigIcon = nullptr, *fMono = nullptr, *fPage = nullptr, *fSmallTrim = nullptr;
+    IDWriteTextFormat *fBigIcon = nullptr, *fMono = nullptr, *fPage = nullptr, *fSmallTrim = nullptr, *fSmallWrap = nullptr;
     IDWriteInlineObject* ellipsis = nullptr;
     IDWriteInlineObject* ellipsisMono = nullptr;
     IDWriteInlineObject* ellipsisSmall = nullptr;
@@ -296,6 +318,16 @@ struct App {
     float powerR = 40;
     float listScroll = 0, listContentH = 0;
     bool settingsOpen = false;   // the settings page is shown
+    bool rulesOpen = false;      // the rules editor page is shown
+    bool appsOpen = false;       // ... with the running-apps picker on top
+    rules::Doc doc;              // the list being edited
+    std::wstring docName;
+    bool docDirty = false;       // saved but not applied yet
+    uint64_t docMtime = 0;
+    std::wstring fieldBuf[FLD_COUNT];
+    std::vector<ListRow> pageList;
+    std::vector<ProcInfo> procs;
+    float rulesScroll = 0;
     float pageScroll = 0, pageContentH = 0;
     std::vector<Item> pageItems;
     std::vector<PageRow> pageRows;
@@ -325,6 +357,7 @@ static bool ptIn(const D2D1_RECT_F& r, float x, float y) {
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 static bool hasRect(const D2D1_RECT_F& r) { return r.right > r.left && r.bottom > r.top; }
+static bool pageOpen() { return g.settingsOpen || g.rulesOpen; }
 
 // ---------------------------------------------------------------------------
 // Localisation
@@ -526,6 +559,7 @@ static bool createDeviceResources() {
 }
 
 static void discardDeviceResources() {
+    for (auto& p : g.procs) SafeRelease(p.bmp);
     SafeRelease(g.brush);
     SafeRelease(g.rt);
 }
@@ -986,6 +1020,7 @@ static void setSetting(int id, int v) {
 static void layoutSettingsPage() {
     g.pageRows.clear();
     g.pageItems.clear();
+    g.pageList.clear();
     const float W = g.W;
     g.pageRect = D2D1::RectF(0, g.rowH, W, g.H);
     const float colW = std::min(W - 48.0f, 900.0f);
@@ -1079,15 +1114,211 @@ static void layoutSettingsPage() {
     g.pageContentH = y + g.pageScroll - g.rowH;
 }
 
-static void layoutSettingsPageClamped() {
-    layoutSettingsPage();
+// --- rules editor page -------------------------------------------------------------
+struct Cat { const wchar_t* name; int nameId; const char* lines; };
+static const Cat kCats[] = {
+    { L"YouTube", 0, "geosite:youtube" },        { L"Telegram", 0, "geosite:telegram\ngeoip:telegram" },
+    { L"Discord", 0, "geosite:discord" },        { L"Instagram", 0, "geosite:instagram" },
+    { L"Facebook", 0, "geosite:facebook" },      { L"X (Twitter)", 0, "geosite:twitter" },
+    { L"TikTok", 0, "geosite:tiktok" },          { L"WhatsApp", 0, "geosite:whatsapp" },
+    { L"ChatGPT (OpenAI)", 0, "geosite:openai" }, { L"Claude (Anthropic)", 0, "geosite:anthropic" },
+    { L"Google", 0, "geosite:google" },          { L"Netflix", 0, "geosite:netflix" },
+    { L"Spotify", 0, "geosite:spotify" },        { nullptr, C_CAT_RU, "geosite:category-ru" },
+    { nullptr, C_CAT_ADS, "geosite:category-ads-all" },
+};
+static const int kSecTitle[rules::ACT_COUNT] = { SEC_R_PROXY, SEC_R_DIRECT, SEC_R_BLOCK };
+enum { ROW_APPS = 3, ROW_OTHER = 4, ROW_MUL = 100000 };   // BID_RULE_DEL index = kind * ROW_MUL + i
+
+static std::wstring fieldText(int id) {
+    return (g.editTarget == EDIT_FIELD && g.editIndex == id) ? g.editBuf : g.fieldBuf[id];
+}
+
+static std::wstring lowerW(std::wstring s) {
+    if (!s.empty()) CharLowerBuffW(&s[0], (DWORD)s.size());
+    return s;
+}
+
+static bool appInDoc(const std::wstring& name) {
+    std::wstring n = lowerW(name);
+    for (auto& a : g.doc.apps) if (lowerW(plat::fromUtf8(a)) == n) return true;
+    return false;
+}
+
+// Shared page frame: column, title. Returns the content column and the next y.
+static void pageBegin(float& x0, float& x1, float& y) {
+    g.pageRows.clear();
+    g.pageItems.clear();
+    g.pageList.clear();
+    g.pageRect = D2D1::RectF(0, g.rowH, g.W, g.H);
+    const float colW = std::min(g.W - 48.0f, 900.0f);
+    x0 = (g.W - colW) / 2;
+    x1 = x0 + colW;
+    y = g.rowH + 4 - g.pageScroll;
+}
+
+static void pageNote(float x0, float x1, float& y, const std::wstring& t, bool warn, float h = 22) {
+    ListRow n;
+    n.r = D2D1::RectF(x0 + 2, y, x1, y + h);
+    n.text = t; n.note = true; n.bad = warn;
+    g.pageList.push_back(n);
+    y += h + 6;
+}
+
+static void layoutRulesPage() {
+    float x0, x1, y;
+    pageBegin(x0, x1, y);
+    addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0, y, x1, y + 44), trf(F_RULES_TITLE, g.docName.c_str()), g.fPage, T.textPri);
+    y += 46;
+    pageNote(x0, x1, y, tr(R_SUB), false, 20);
+    y += 4;
+
+    auto section = [&](const std::wstring& t) {
+        y += 8;
+        addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0 + 2, y, x1, y + 24), t, g.fStrong, T.textPri);
+        y += 32;
+    };
+    auto card = [&](wchar_t icon, const std::wstring& title, const std::wstring& desc) -> D2D1_RECT_F {
+        D2D1_RECT_F r = D2D1::RectF(x0, y, x1, y + 68);
+        g.pageRows.push_back({ r, icon, title, desc });
+        y += 72;
+        return r;
+    };
+    auto combo = [&](int which, wchar_t icon, const std::wstring& title, const std::wstring& desc,
+                     const std::vector<std::wstring>& c, int v) {
+        D2D1_RECT_F r = card(icon, title, desc);
+        float cy = (r.top + r.bottom) / 2, w = 0;
+        for (auto& s : c) w = std::max(w, measureText(g.fText, s));
+        w = std::min(320.0f, std::max(150.0f, w + 56));
+        Button& b = pushButton(D2D1::RectF(r.right - 16 - w, cy - 16, r.right - 16, cy + 16), BID_RULE_COMBO, GRP_PAGE);
+        b.index = which; b.text = (v >= 0 && v < (int)c.size()) ? c[v] : L"";
+        b.active = g.menu == MENU_RULE && g.menuSetting == which;
+    };
+    auto row = [&](const std::wstring& text, wchar_t icon, bool mono, bool bad, int code) {
+        ListRow lr;
+        lr.r = D2D1::RectF(x0, y, x1, y + 40);
+        lr.text = text; lr.icon = icon; lr.mono = mono; lr.bad = bad;
+        g.pageList.push_back(lr);
+        Button& d = pushButton(D2D1::RectF(x1 - 44, y + 4, x1 - 8, y + 36), BID_RULE_DEL, GRP_PAGE);
+        d.index = code; d.icon = glyph::Delete; d.dim = true; d.tip = tr(T_REMOVE);
+        y += 44;
+    };
+    auto field = [&](int fid, int placeholder, bool withCat) {
+        float right = x1;
+        if (withCat) {
+            std::wstring t = std::wstring(tr(L_CATEGORY)) + L"  \u25BE";
+            float w = measureText(g.fText, t) + 32;
+            Button& c = pushButton(D2D1::RectF(right - w, y, right, y + 34), BID_RULE_CAT, GRP_PAGE);
+            c.index = fid - FLD_PROXY; c.text = t; c.filled = true;
+            right -= w + 8;
+        }
+        float aw = measureText(g.fText, tr(L_ADD)) + 36;
+        Button& a = pushButton(D2D1::RectF(right - aw, y, right, y + 34), BID_RULE_ADD, GRP_PAGE);
+        a.index = fid; a.text = tr(L_ADD); a.filled = true;
+        right -= aw + 8;
+        Button& f = pushButton(D2D1::RectF(x0, y, right, y + 34), BID_FIELD, GRP_PAGE);
+        f.index = fid; f.text = tr(placeholder);
+        y += 42;
+    };
+
+    section(tr(SEC_R_GENERAL));
+    {
+        std::vector<std::wstring> c;
+        for (int i = 0; i < rules::BASE_COUNT; ++i) c.push_back(baseName(i));
+        combo(0, 0xE81E, tr(S_R_BASE), tr(D_R_BASE), c, g.doc.base);
+    }
+
+    section(tr(SEC_R_APPS));
+    {
+        int md = g.doc.appMode;
+        int d = md == rules::APPS_EXCEPT ? D_APPS_EXCEPT : md == rules::APPS_ONLY ? D_APPS_ONLY : D_APPS_ALL;
+        combo(1, 0xECAA, tr(S_R_APPMODE), tr(d), { tr(C_APPS_ALL), tr(C_APPS_EXCEPT), tr(C_APPS_ONLY) }, md);
+        if (md != rules::APPS_ALL) {
+            if (!g.tun) pageNote(x0, x1, y, tr(W_APPS_TUN), true);
+            if (g.doc.apps.empty())
+                pageNote(x0, x1, y, md == rules::APPS_ONLY ? tr(W_APPS_EMPTY) : tr(S_APPS_EMPTY), md == rules::APPS_ONLY);
+            for (size_t i = 0; i < g.doc.apps.size(); ++i)
+                row(plat::fromUtf8(g.doc.apps[i]), 0xECAA, false, false, ROW_APPS * ROW_MUL + (int)i);
+            field(FLD_APP, P_APP, false);
+            float bx = x0;
+            for (int k = 0; k < 2; ++k) {
+                std::wstring t = tr(k == 0 ? L_RUNNING : L_BROWSE);
+                float w = measureText(g.fText, t) + 36;
+                Button& b = pushButton(D2D1::RectF(bx, y, bx + w, y + 34), k == 0 ? BID_APPS_RUNNING : BID_APPS_BROWSE, GRP_PAGE);
+                b.text = t; b.filled = true;
+                bx += w + 8;
+            }
+            y += 42;
+        }
+    }
+
+    for (int s = 0; s < rules::ACT_COUNT; ++s) {
+        const auto& lines = g.doc.lines[s];
+        std::wstring t = tr(kSecTitle[s]);
+        if (!lines.empty()) t += L"  " + std::to_wstring(lines.size());
+        section(t);
+        if (lines.empty()) pageNote(x0, x1, y, tr(S_RULES_EMPTY), false);
+        for (size_t i = 0; i < lines.size(); ++i)
+            row(plat::fromUtf8(lines[i]), 0, true, !rules::validRule(lines[i]), s * ROW_MUL + (int)i);
+        field(FLD_PROXY + s, P_RULE, true);
+        if (s == 0) pageNote(x0, x1, y, tr(H_RULE), false, 36);
+    }
+    if (!g.doc.other.empty()) {
+        section(tr(S_R_OTHER));
+        for (size_t i = 0; i < g.doc.other.size(); ++i)
+            row(plat::fromUtf8(g.doc.other[i]), 0, true, false, ROW_OTHER * ROW_MUL + (int)i);
+    }
+
+    section(tr(SEC_R_MORE));
+    {
+        D2D1_RECT_F r = card(0xE70F, tr(S_R_TEXT), tr(D_R_TEXT));
+        float cy = (r.top + r.bottom) / 2, w = measureText(g.fText, tr(L_OPEN)) + 36;
+        Button& b = pushButton(D2D1::RectF(r.right - 16 - w, cy - 16, r.right - 16, cy + 16), BID_RULES_TEXT, GRP_PAGE);
+        b.text = tr(L_OPEN); b.filled = true;
+    }
+    y += 24;
+    g.pageContentH = y + g.pageScroll - g.rowH;
+}
+
+static void layoutPickerPage() {
+    float x0, x1, y;
+    pageBegin(x0, x1, y);
+    addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0, y, x1, y + 44), tr(S_PICK_TITLE), g.fPage, T.textPri);
+    y += 46;
+    pageNote(x0, x1, y, tr(D_PICK), false, 36);
+    y += 4;
+    float rw = measureText(g.fText, tr(L_REFRESH)) + 36;
+    Button& rf = pushButton(D2D1::RectF(x1 - rw, y, x1, y + 34), BID_PICK_REFRESH, GRP_PAGE);
+    rf.text = tr(L_REFRESH); rf.filled = true; rf.tip = L"F5";
+    Button& f = pushButton(D2D1::RectF(x0, y, x1 - rw - 8, y + 34), BID_FIELD, GRP_PAGE);
+    f.index = FLD_FILTER; f.text = tr(P_FILTER);
+    y += 46;
+    std::wstring flt = lowerW(fieldText(FLD_FILTER));
+    while (!flt.empty() && flt.back() == L' ') flt.pop_back();
+    int shown = 0;
+    for (size_t i = 0; i < g.procs.size(); ++i) {
+        const ProcInfo& p = g.procs[i];
+        if (!flt.empty() && lowerW(p.name).find(flt) == std::wstring::npos && lowerW(p.desc).find(flt) == std::wstring::npos)
+            continue;
+        Button& b = pushButton(D2D1::RectF(x0, y, x1, y + 52), BID_PROC, GRP_PAGE);
+        b.index = (int)i; b.active = appInDoc(p.name); b.tip = p.path;
+        y += 56;
+        ++shown;
+    }
+    if (!shown) pageNote(x0, x1, y, tr(S_PICK_EMPTY), false);
+    y += 24;
+    g.pageContentH = y + g.pageScroll - g.rowH;
+}
+
+static void layoutPage() {
+    void (*fn)() = g.appsOpen ? layoutPickerPage : g.rulesOpen ? layoutRulesPage : layoutSettingsPage;
+    fn();
     float maxScroll = std::max(0.0f, g.pageContentH - (g.H - g.rowH));
     float s = std::max(0.0f, std::min(g.pageScroll, maxScroll));
     if (s != g.pageScroll) {
         g.pageScroll = s;
         g.buttons.erase(std::remove_if(g.buttons.begin(), g.buttons.end(),
                         [](const Button& b) { return b.group == GRP_PAGE; }), g.buttons.end());
-        layoutSettingsPage();
+        fn();
     }
 }
 
@@ -1118,9 +1349,55 @@ static void drawComboBox(const D2D1_RECT_F& c, const std::wstring& text, bool ho
     drawGlyph(glyph::ChevronDown, D2D1::RectF(c.right - 30, c.top, c.right - 8, c.bottom), g.fIconSm, T.textSec);
 }
 
-static void paintSettingsPage() {
+static void paintEditField(const D2D1_RECT_F& r);
+
+static void paintField(const Button& b) {
+    if (g.editTarget == EDIT_FIELD && g.editIndex == b.index) { paintEditField(b.rect); return; }
+    bool hot = b.key() == g.hotKey;
+    const D2D1_RECT_F& r = b.rect;
+    fillRound(r, 4, T.dark ? D2D1::ColorF(1, 1, 1, hot ? 0.08f : 0.06f) : D2D1::ColorF(1, 1, 1, hot ? 0.85f : 0.7f));
+    strokeRound(r, 4, ink(0.10f));
+    fillRect(D2D1::RectF(r.left + 1, r.bottom - 1, r.right - 1, r.bottom), ink(0.45f));
+    const std::wstring& t = g.fieldBuf[b.index];
+    drawText(t.empty() ? b.text : t, D2D1::RectF(r.left + 10, r.top, r.right - 10, r.bottom), g.fTrim, t.empty() ? T.textTer : T.textPri);
+}
+
+static void paintProcRow(const Button& b) {
+    if (b.index < 0 || b.index >= (int)g.procs.size()) return;
+    ProcInfo& p = g.procs[b.index];
+    bool hot = b.key() == g.hotKey, pressed = hot && b.key() == g.pressedKey;
+    const D2D1_RECT_F& r = b.rect;
+    fillRound(r, 6, ink(pressed ? 0.03f : hot ? 0.075f : 0.05f));
+    strokeRound(r, 6, b.active ? D2D1::ColorF(g.accent.r, g.accent.g, g.accent.b, 0.55f) : ink(0.07f));
+    float cy = (r.top + r.bottom) / 2;
+    if (!p.bmp && p.px.size() == 32 * 32)
+        g.rt->CreateBitmap(D2D1::SizeU(32, 32), p.px.data(), 32 * 4,
+                           D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &p.bmp);
+    if (p.bmp) g.rt->DrawBitmap(p.bmp, D2D1::RectF(r.left + 14, cy - 12, r.left + 38, cy + 12), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    else drawGlyph(0xECAA, D2D1::RectF(r.left + 10, r.top, r.left + 42, r.bottom), g.fIcon, T.textSec);
+    std::wstring title = p.desc.empty() ? p.name : p.desc;
+    std::wstring sub = p.desc.empty() ? p.path : p.name + L"   \u00B7   " + p.path;
+    drawText(title, D2D1::RectF(r.left + 52, r.top + 7, r.right - 52, r.top + 28), g.fTrim, T.textPri);
+    drawText(sub, D2D1::RectF(r.left + 52, r.top + 28, r.right - 52, r.top + 46), g.fSmallTrim, T.textTer);
+    if (b.active) drawGlyph(glyph::Check, D2D1::RectF(r.right - 46, r.top, r.right - 12, r.bottom), g.fIcon, g.accent);
+}
+
+static void paintPage() {
     g.rt->PushAxisAlignedClip(g.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
     drawItems(g.pageItems);
+    for (auto& lr : g.pageList) {
+        if (lr.r.bottom < g.pageRect.top || lr.r.top > g.pageRect.bottom) continue;
+        if (lr.note) { drawText(lr.text, lr.r, g.fSmallWrap, lr.bad ? T.error : T.textSec); continue; }
+        fillRound(lr.r, 6, T.dark ? D2D1::ColorF(1, 1, 1, 0.045f) : D2D1::ColorF(1, 1, 1, 0.70f));
+        strokeRound(lr.r, 6, ink(0.07f));
+        float tx = lr.r.left + 14;
+        if (lr.icon) {
+            drawGlyph(lr.icon, D2D1::RectF(lr.r.left + 6, lr.r.top, lr.r.left + 40, lr.r.bottom), g.fIconSm, T.textSec);
+            tx = lr.r.left + 44;
+        }
+        drawText(lr.text, D2D1::RectF(tx, lr.r.top, lr.r.right - 52, lr.r.bottom), lr.mono ? g.fMono : g.fTrim,
+                 lr.bad ? T.error : T.textPri);
+    }
     for (auto& row : g.pageRows) {
         if (row.r.bottom < g.pageRect.top || row.r.top > g.pageRect.bottom) continue;
         fillRound(row.r, 6, T.dark ? D2D1::ColorF(1, 1, 1, 0.045f) : D2D1::ColorF(1, 1, 1, 0.70f));
@@ -1141,7 +1418,9 @@ static void paintSettingsPage() {
         bool hot = b.key() == g.hotKey && b.enabled;
         bool pressed = hot && b.key() == g.pressedKey;
         if (b.id == BID_SET_TOGGLE) drawToggle(b.rect, b.active, hot, pressed, true);
-        else if (b.id == BID_SET_COMBO) drawComboBox(b.rect, b.text, hot, pressed, b.active);
+        else if (b.id == BID_SET_COMBO || b.id == BID_RULE_COMBO) drawComboBox(b.rect, b.text, hot, pressed, b.active);
+        else if (b.id == BID_FIELD) paintField(b);
+        else if (b.id == BID_PROC) paintProcRow(b);
         else drawButton(b);
     }
     g.rt->PopAxisAlignedClip();
@@ -1156,11 +1435,11 @@ static void paintSettingsPage() {
 
 static void layoutMenu() {
     if (g.menu == MENU_NONE || g.menuItems.empty()) { g.menuRect = D2D1::RectF(0, 0, 0, 0); return; }
-    const float itemH = 34, sepH = 9, pad = 4;
+    const float itemH = g.menu == MENU_CAT ? 30.0f : 34.0f, sepH = 9, pad = 4;
     float tw = 0;
     for (auto& it : g.menuItems) if (!it.sep) tw = std::max(tw, measureText(g.fText, it.text));
     const D2D1_RECT_F& a = g.menuAnchor;
-    bool anchorWide = g.menu == MENU_ROUTES || g.menu == MENU_SETTING;
+    bool anchorWide = g.menu == MENU_ROUTES || g.menu == MENU_SETTING || g.menu == MENU_RULE;
     float w = std::max(std::max(200.0f, anchorWide ? a.right - a.left : 0.0f), std::min(tw + 64, 440.0f));
     float h = pad * 2;
     for (auto& it : g.menuItems) h += it.sep ? sepH : itemH;
@@ -1187,7 +1466,7 @@ static void layout() {
     g.H = toDip(rc.bottom - rc.top);
     const float W = g.W, H = g.H;
     g.rowH = g.customFrame ? 48.0f : 40.0f;
-    g.barH = g.settingsOpen ? 0.0f : 44.0f;
+    g.barH = pageOpen() ? 0.0f : 44.0f;
     s_bh = 32;
 
     // --- caption buttons ---------------------------------------------------------
@@ -1203,10 +1482,10 @@ static void layout() {
     // --- top bar -------------------------------------------------------------------
     float y = (g.rowH - s_bh) / 2;
     float xr = W - capW - 8;
-    if (g.settingsOpen) {
+    if (pageOpen()) {
         Button& back = pushButton(D2D1::RectF(6, y, 6 + iconW(), y + s_bh), BID_BACK);
         back.icon = glyph::Back; back.tip = tr(T_BACK);
-        layoutSettingsPageClamped();
+        layoutPage();
         layoutMenu();
         return;
     }
@@ -1400,7 +1679,7 @@ static void paintTopBar() {
     D2D1_COLOR_F c = g.active ? T.textPri : T.textTer;
     float cy = g.rowH / 2;
     bool on = g.conn == CS_ON;
-    float ox = g.settingsOpen ? 46.0f : 0.0f;   // room for the back button
+    float ox = pageOpen() ? 46.0f : 0.0f;   // room for the back button
     g.brush->SetColor(on ? g.accent : ink(0.35f));
     g.rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(22 + ox, cy), 5, 5), g.brush);
     drawText(L"NineRay", D2D1::RectF(36 + ox, 0, 200 + ox, g.rowH), g.fStrong, c);
@@ -1679,7 +1958,7 @@ static void paintMenu() {
         if (it.danger) fillRound(b.rect, 4, D2D1::ColorF(T.danger.r, T.danger.g, T.danger.b, hot ? 0.9f : 0.8f));
         else if (hot) fillRound(b.rect, 4, ink(pressed ? 0.04f : 0.0605f));
         float tx = b.rect.left + 12;
-        if (g.menu == MENU_ROUTES || g.menu == MENU_SETTING) {
+        if (g.menu == MENU_ROUTES || g.menu == MENU_SETTING || g.menu == MENU_RULE) {
             if (it.check) {
                 fillRound(D2D1::RectF(b.rect.left + 2, b.rect.top + 10, b.rect.left + 5, b.rect.bottom - 10), 1.5f, g.accent);
                 drawGlyph(glyph::Check, D2D1::RectF(b.rect.left + 8, b.rect.top, b.rect.left + 30, b.rect.bottom), g.fIconSm, T.textPri);
@@ -1748,8 +2027,8 @@ static void paint() {
     if (!g.customFrame) {
         fillRect(D2D1::RectF(0, g.rowH - 1, g.W, g.rowH), ink(0.06f));
     }
-    if (g.settingsOpen) {
-        paintSettingsPage();
+    if (pageOpen()) {
+        paintPage();
         paintTopBar();
     } else {
         fillRect(D2D1::RectF(0, g.H - g.barH, g.W, g.H - g.barH + 1), ink(0.05f));
@@ -1947,6 +2226,54 @@ static bool buildConfig(const Profile* p, int& engine, std::string& cfg, std::ve
     return false;
 }
 
+// Both cores create the adapter "NineRay". Wintun removes it a moment after the old
+// core exits; starting the next core before that makes it fail with "already exists".
+static void waitTunGone(DWORD ms) {
+    ULONGLONG until = GetTickCount64() + ms;
+    NET_LUID luid;
+    bool waited = false;
+    while (ConvertInterfaceAliasToLuid(L"NineRay", &luid) == NO_ERROR) {
+        if (GetTickCount64() >= until) { addLog(tr(LOG_TUN_BUSY)); return; }
+        waited = true;
+        Sleep(100);
+    }
+    if (waited) Sleep(200);
+}
+
+// Other proxy/VPN clients (or their cores) running outside NineRay. With TUN on, two of
+// them fight over routes and DNS; it's the user's call, so warn instead of refusing.
+static std::wstring otherVpnClient() {
+    static const wchar_t* kNames[] = {
+        L"xray.exe", L"sing-box.exe", L"v2rayN.exe", L"v2ray.exe", L"nekoray.exe", L"nekobox.exe",
+        L"Throne.exe", L"Hiddify.exe", L"HiddifyCli.exe", L"mihomo.exe", L"clash-verge.exe",
+        L"Clash Verge.exe", L"verge-mihomo.exe", L"clash.exe", L"Clash for Windows.exe",
+        L"hysteria.exe", L"tun2socks.exe", L"Happ.exe", L"Invisible Man XRay.exe",
+    };
+    std::wstring ours = core::dir();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return L"";
+    PROCESSENTRY32W pe = { sizeof(pe) };
+    std::wstring found;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && found.empty(); ok = Process32NextW(snap, &pe)) {
+        bool hit = false;
+        for (const wchar_t* n : kNames) if (_wcsicmp(pe.szExeFile, n) == 0) hit = true;
+        if (!hit) continue;
+        // our own core folder doesn't count (a core left over from a crash dies with its job)
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+        if (h) {
+            wchar_t path[MAX_PATH * 2];
+            DWORD len = MAX_PATH * 2;
+            bool mine = QueryFullProcessImageNameW(h, 0, path, &len) && len > ours.size() &&
+                        _wcsnicmp(path, ours.c_str(), ours.size()) == 0 && path[ours.size()] == L'\\';
+            CloseHandle(h);
+            if (mine) continue;
+        }
+        found = pe.szExeFile;
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 static bool startCore() {
     const Profile* p = activeProf();
     if (!p) { g.wantOn = false; setConn(CS_OFF); showToast(tr(M_NEED_PROFILE)); return false; }
@@ -1963,6 +2290,13 @@ static bool startCore() {
     g.lastErrLine.clear();
     g.fatal = false;
     g.switchToFile = false;
+    std::wstring other = otherVpnClient();
+    if (!other.empty()) {
+        addLog(trf(F_LOG_OTHER_VPN, other.c_str()));
+        if (g.conn != CS_RECONNECTING) showToast(trf(F_OTHER_VPN, other.c_str()), true);
+    }
+    g.runner.stop();      // only ever one core: the old one is gone before the next starts
+    waitTunGone(5000);
     addLog(trf(F_LOG_START, engine == core::ENG_SINGBOX ? L"sing-box" : L"Xray", p->summary.c_str()));
     std::wstring err;
     ok = g.runner.start(g.hwnd, engine, cfg, err, engine == core::ENG_SINGBOX && g.sbViaFile);
@@ -2011,6 +2345,7 @@ static void launch() {
 static void connect() {
     if (!activeProf()) { showToast(tr(M_NEED_PROFILE)); return; }
     if (!g.elevated) { g.lastError = tr(M_NOT_ADMIN); showToast(tr(M_NOT_ADMIN), true); redraw(); return; }
+    KillTimer(g.hwnd, TIMER_RETRY);   // a pending retry must not start a second launch
     g.wantOn = true;
     g.retries = 0;
     g.lastError.clear();
@@ -2207,6 +2542,12 @@ static void startRouteRename() {
 
 static void endRename(bool apply) {
     if (g.editIndex < 0) return;
+    if (g.editTarget == EDIT_FIELD) {   // fields keep their text; Enter / "Add" submits
+        if (g.editIndex < FLD_COUNT) g.fieldBuf[g.editIndex] = g.editBuf;
+        g.editIndex = -1;
+        redraw();
+        return;
+    }
     if (g.editTarget == EDIT_ROUTE) {
         std::wstring oldName = userSel();
         std::wstring n = sanitizeListName(g.editBuf);
@@ -2267,7 +2608,13 @@ static void deleteList() {
     selectRoute("b:0");
 }
 
+static void loadDoc();
 static void checkListChanged() {
+    if (g.rulesOpen) {
+        uint64_t t = plat::fileTime(listPath(g.docName));
+        if (t && t != g.docMtime) { loadDoc(); g.docDirty = true; redraw(); }
+        return;   // applied when the page closes
+    }
     if (builtinSel() >= 0) return;
     uint64_t t = plat::fileTime(listPath(userSel()));
     if (t == g.listMtime) return;
@@ -2278,8 +2625,344 @@ static void checkListChanged() {
     }
 }
 
+static void closeMenu();
+
+// --- rules editor ---------------------------------------------------------------
+// The format help from the file template (its comment lines), kept on top of saved lists.
+static std::string listHeader() {
+    std::string t = plat::toUtf8(tr(ROUTING_TEMPLATE)), out;
+    size_t pos = 0;
+    while (pos < t.size()) {
+        size_t e = t.find('\n', pos);
+        if (e == std::string::npos) e = t.size();
+        std::string l = t.substr(pos, e - pos);
+        if (!l.empty() && l[0] == '#') out += l + "\n";
+        pos = e + 1;
+    }
+    return out;
+}
+
+static void saveDoc() {
+    if (g.docName.empty()) return;
+    std::wstring p = listPath(g.docName);
+    if (plat::writeFile(p, rules::writeDoc(g.doc, listHeader()))) {
+        g.docDirty = true;
+        g.docMtime = plat::fileTime(p);
+    } else {
+        showToast(p, true);
+    }
+    redraw();
+}
+
+static bool addApp(const std::string& raw, bool quiet) {
+    std::string a = rules::appName(raw);
+    if (a.empty()) { if (!quiet) showToast(tr(M_APP_BAD), true); return false; }
+    if (appInDoc(plat::fromUtf8(a))) { if (!quiet) showToast(tr(M_RULE_DUP), true); return false; }
+    g.doc.apps.push_back(a);
+    saveDoc();
+    return true;
+}
+
+static void toggleApp(const std::wstring& name) {
+    std::wstring n = lowerW(name);
+    for (size_t i = 0; i < g.doc.apps.size(); ++i) {
+        if (lowerW(plat::fromUtf8(g.doc.apps[i])) == n) {
+            g.doc.apps.erase(g.doc.apps.begin() + i);
+            saveDoc();
+            return;
+        }
+    }
+    addApp(plat::toUtf8(name), false);
+}
+
+static std::string trimA(const std::string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && isspace((unsigned char)s[a])) ++a;
+    while (b > a && isspace((unsigned char)s[b - 1])) --b;
+    return s.substr(a, b - a);
+}
+
+static bool addRuleLine(int sec, const std::string& raw, bool quiet) {
+    if (sec < 0 || sec >= rules::ACT_COUNT) return false;
+    std::string l = trimA(raw);
+    if (l.empty() || l[0] == '#') return false;
+    if (!rules::validRule(l)) { if (!quiet) showToast(trf(F_RULE_BAD, plat::fromUtf8(l).c_str()), true); return false; }
+    for (auto& x : g.doc.lines[sec]) if (x == l) { if (!quiet) showToast(tr(M_RULE_DUP), true); return false; }
+    g.doc.lines[sec].push_back(l);
+    saveDoc();
+    return true;
+}
+
+static void submitField(int id) {
+    bool editing = g.editTarget == EDIT_FIELD && g.editIndex == id;
+    std::string t = trimA(plat::toUtf8(editing ? g.editBuf : g.fieldBuf[id]));
+    if (t.empty()) return;
+    bool ok = false;
+    if (id == FLD_APP) ok = addApp(t, false);
+    else if (id >= FLD_PROXY && id <= FLD_BLOCK) ok = addRuleLine(id - FLD_PROXY, t, false);
+    if (ok) {
+        g.fieldBuf[id].clear();
+        if (editing) g.editBuf.clear();
+    }
+    redraw();
+}
+
+// Several lines pasted into a rules field: each one becomes a rule.
+static void pasteRules(int sec, const std::wstring& text) {
+    int added = 0, skipped = 0;
+    size_t p = 0;
+    std::string all = plat::toUtf8(text);
+    while (p <= all.size()) {
+        size_t e = all.find('\n', p);
+        if (e == std::string::npos) e = all.size();
+        std::string l = trimA(all.substr(p, e - p));
+        p = e + 1;
+        if (l.empty() || l[0] == '#') continue;
+        if (addRuleLine(sec, l, true)) ++added; else ++skipped;
+    }
+    showToast(trf(F_ADDED_SKIP, added, skipped), added == 0);
+}
+
+static void deleteRow(int code) {
+    int kind = code / ROW_MUL, i = code % ROW_MUL;
+    std::vector<std::string>* v = kind < rules::ACT_COUNT ? &g.doc.lines[kind]
+                                : kind == ROW_APPS ? &g.doc.apps : kind == ROW_OTHER ? &g.doc.other : nullptr;
+    if (!v || i < 0 || i >= (int)v->size()) return;
+    v->erase(v->begin() + i);
+    saveDoc();
+}
+
+static void startField(int id) {
+    if (g.editIndex >= 0) endRename(true);
+    g.editTarget = EDIT_FIELD;
+    g.editIndex = id;
+    g.editBuf = g.fieldBuf[id];
+    g.editAll = false;
+    redraw();
+}
+
+static void releaseProcs() {
+    for (auto& p : g.procs) SafeRelease(p.bmp);
+    g.procs.clear();
+}
+
+static void loadDoc() {
+    std::wstring p = listPath(g.docName);
+    std::string text;
+    plat::readFile(p, text);
+    rules::parseDoc(text, g.doc);
+    g.docMtime = plat::fileTime(p);
+}
+
+static void openRules() {
+    closeMenu();
+    endRename(true);
+    int b = builtinSel();
+    if (b >= 0) {   // presets aren't files: edit a copy (same behaviour, so no reconnect)
+        rules::Doc d;
+        d.base = b;
+        std::wstring name = uniqueListName(baseName(b));
+        if (!plat::writeFile(listPath(name), rules::writeDoc(d, listHeader()))) return;
+        scanLists();
+        selectRoute("u:" + plat::toUtf8(name), false);
+        showToast(trf(F_PRESET_COPY, name.c_str()));
+    }
+    g.docName = userSel();
+    loadDoc();
+    g.docDirty = false;
+    for (auto& f : g.fieldBuf) f.clear();
+    g.rulesOpen = true;
+    g.appsOpen = false;
+    g.settingsOpen = false;
+    g.pageScroll = 0;
+    g.showTip = false;
+    redraw();
+}
+
+static void closeRules() {
+    if (!g.rulesOpen) return;
+    endRename(true);
+    closeMenu();
+    g.rulesOpen = g.appsOpen = false;
+    releaseProcs();
+    if (g.docDirty) {
+        g.docDirty = false;
+        loadList(true);
+        if (g.conn == CS_ON || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING) {
+            reconnect();
+            if (g.toast.empty() || !g.toastError) showToast(tr(M_LIST_APPLIED));
+        }
+    }
+    redraw();
+}
+
+// --- running-apps picker ------------------------------------------------------------
+// HICON -> premultiplied BGRA: drawn on black and on white, alpha from the difference
+// (works for old icons without an alpha channel too).
+static std::vector<uint32_t> iconPixels(HICON ic, int sz) {
+    std::vector<uint32_t> out;
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = sz;
+    bi.bmiHeader.biHeight = -sz;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC dc = CreateCompatibleDC(nullptr);
+    void *pb = nullptr, *pw = nullptr;
+    HBITMAP hb = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &pb, nullptr, 0);
+    HBITMAP hw = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &pw, nullptr, 0);
+    if (dc && hb && hw && pb && pw) {
+        memset(pb, 0x00, (size_t)sz * sz * 4);
+        memset(pw, 0xFF, (size_t)sz * sz * 4);
+        HGDIOBJ old = SelectObject(dc, hb);
+        DrawIconEx(dc, 0, 0, ic, sz, sz, 0, nullptr, DI_NORMAL);
+        SelectObject(dc, hw);
+        DrawIconEx(dc, 0, 0, ic, sz, sz, 0, nullptr, DI_NORMAL);
+        SelectObject(dc, old);
+        GdiFlush();
+        const uint32_t* b = (const uint32_t*)pb;
+        const uint32_t* w = (const uint32_t*)pw;
+        out.resize((size_t)sz * sz);
+        for (size_t i = 0; i < out.size(); ++i) {
+            int gb = (b[i] >> 8) & 0xFF, gw = (w[i] >> 8) & 0xFF;
+            int a = 255 - (gw - gb);
+            a = a < 0 ? 0 : a > 255 ? 255 : a;
+            uint32_t c = b[i] & 0xFFFFFF;   // on black = already premultiplied
+            out[i] = ((uint32_t)a << 24) | c;
+        }
+    }
+    if (hb) DeleteObject(hb);
+    if (hw) DeleteObject(hw);
+    if (dc) DeleteDC(dc);
+    return out;
+}
+
+static std::wstring fileDescription(const std::wstring& path) {
+    DWORD h = 0, sz = GetFileVersionInfoSizeW(path.c_str(), &h);
+    if (!sz) return L"";
+    std::vector<BYTE> buf(sz);
+    if (!GetFileVersionInfoW(path.c_str(), 0, sz, buf.data())) return L"";
+    struct LangCp { WORD lang, cp; };
+    LangCp* lc = nullptr;
+    UINT n = 0;
+    std::wstring key = L"\\StringFileInfo\\040904b0\\FileDescription";
+    if (VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation", (void**)&lc, &n) && lc && n >= sizeof(LangCp)) {
+        wchar_t k[64];
+        swprintf_s(k, L"\\StringFileInfo\\%04x%04x\\FileDescription", lc[0].lang, lc[0].cp);
+        key = k;
+    }
+    wchar_t* v = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(buf.data(), key.c_str(), (void**)&v, &len) || !v || len <= 1) return L"";
+    std::wstring d(v);
+    while (!d.empty() && (d.back() == L' ' || d.back() == L'.')) d.pop_back();
+    return d.size() > 80 ? d.substr(0, 80) : d;
+}
+
+static BOOL CALLBACK collectWindowPids(HWND h, LPARAM lp) {
+    if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) || GetWindowTextLengthW(h) == 0) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(h, &pid);
+    ((std::vector<DWORD>*)lp)->push_back(pid);
+    return TRUE;
+}
+
+static void scanProcs() {
+    HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    releaseProcs();
+    std::vector<DWORD> winPids;
+    EnumWindows(collectWindowPids, (LPARAM)&winPids);
+    wchar_t wd[MAX_PATH] = {};
+    GetWindowsDirectoryW(wd, MAX_PATH);
+    std::wstring winDir = lowerW(std::wstring(wd) + L"\\");
+    std::wstring self = lowerW(plat::exePath()), coreDir = lowerW(core::dir() + L"\\");
+    std::vector<std::wstring> seen;   // lower-case paths, parallel to g.procs
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe = { sizeof(pe) };
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+            DWORD pid = pe.th32ProcessID;
+            if (pid == 0 || pid == 4 || pid == GetCurrentProcessId()) continue;
+            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (!h) continue;
+            wchar_t path[MAX_PATH * 2];
+            DWORD len = MAX_PATH * 2;
+            bool got = QueryFullProcessImageNameW(h, 0, path, &len) != FALSE;
+            CloseHandle(h);
+            if (!got) continue;
+            std::wstring lp = lowerW(path);
+            if (lp.compare(0, winDir.size(), winDir) == 0) continue;            // Windows itself
+            if (lp == self || lp.compare(0, coreDir.size(), coreDir) == 0) continue;
+            bool win = std::find(winPids.begin(), winPids.end(), pid) != winPids.end();
+            auto it = std::find(seen.begin(), seen.end(), lp);
+            if (it != seen.end()) { if (win) g.procs[it - seen.begin()].window = true; continue; }
+            ProcInfo p;
+            p.name = pe.szExeFile;
+            p.path = path;
+            p.window = win;
+            p.desc = fileDescription(path);
+            SHFILEINFOW sfi = {};
+            if (SHGetFileInfoW(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+                p.px = iconPixels(sfi.hIcon, 32);
+                DestroyIcon(sfi.hIcon);
+            }
+            g.procs.push_back(std::move(p));
+            seen.push_back(lp);
+        }
+        CloseHandle(snap);
+    }
+    std::stable_sort(g.procs.begin(), g.procs.end(), [](const ProcInfo& a, const ProcInfo& b) {
+        if (a.window != b.window) return a.window;
+        const std::wstring& x = a.desc.empty() ? a.name : a.desc;
+        const std::wstring& y = b.desc.empty() ? b.name : b.desc;
+        return CompareStringEx(LOCALE_NAME_USER_DEFAULT, NORM_IGNORECASE, x.c_str(), -1, y.c_str(), -1,
+                               nullptr, nullptr, 0) == CSTR_LESS_THAN;
+    });
+    SetCursor(old);
+    redraw();
+}
+
+static void openPicker() {
+    endRename(true);
+    closeMenu();
+    g.rulesScroll = g.pageScroll;
+    g.pageScroll = 0;
+    g.fieldBuf[FLD_FILTER].clear();
+    scanProcs();
+    g.appsOpen = true;
+    startField(FLD_FILTER);   // type to search right away
+}
+
+static void closePicker() {
+    endRename(true);
+    closeMenu();
+    g.appsOpen = false;
+    releaseProcs();
+    g.pageScroll = g.rulesScroll;
+    redraw();
+}
+
+static void browseApp() {
+    endRename(true);
+    wchar_t file[MAX_PATH * 2] = L"";
+    std::wstring filter = std::wstring(tr(L_PROGRAMS)) + L" (*.exe)";
+    filter.push_back(L'\0');
+    filter += L"*.exe";
+    filter.push_back(L'\0');
+    filter.push_back(L'\0');
+    OPENFILENAMEW ofn = {};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g.hwnd;
+    ofn.lpstrFilter = filter.c_str();
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH * 2;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+    if (GetOpenFileNameW(&ofn)) addApp(plat::toUtf8(file), false);
+}
+
 // --- dropdown menus -------------------------------------------------------------
-enum { RA_NEW = 1, RA_DUP, RA_RENAME, RA_EDIT, RA_DELETE, RA_FOLDER };
+enum { RA_NEW = 1, RA_DUP, RA_RENAME, RA_EDIT, RA_DELETE, RA_FOLDER, RA_TEXT };
 
 static void openMenu(int kind, const D2D1_RECT_F& anchor) {
     g.menu = kind;
@@ -2303,12 +2986,21 @@ static void openMenu(int kind, const D2D1_RECT_F& anchor) {
         std::vector<std::wstring> c = choices(g.menuSetting);
         int cur = getSetting(g.menuSetting);
         for (size_t i = 0; i < c.size(); ++i) item(c[i], (int)i, (int)i == cur);
+    } else if (kind == MENU_RULE) {
+        if (g.menuSetting == 0) for (int i = 0; i < rules::BASE_COUNT; ++i) item(baseName(i), i, i == g.doc.base);
+        else {
+            const int ids[] = { C_APPS_ALL, C_APPS_EXCEPT, C_APPS_ONLY };
+            for (int i = 0; i < 3; ++i) item(tr(ids[i]), i, i == g.doc.appMode);
+        }
+    } else if (kind == MENU_CAT) {
+        for (int i = 0; i < countOf(kCats); ++i) item(kCats[i].name ? kCats[i].name : tr(kCats[i].nameId), i);
     } else {
         bool user = builtinSel() < 0;
         item(tr(MA_NEW), RA_NEW);
         item(tr(MA_DUP), RA_DUP);
         sep();
-        item(tr(MA_EDIT), RA_EDIT, false, user);
+        item(tr(MA_EDIT), RA_EDIT);
+        item(tr(MA_TEXT), RA_TEXT, false, user);
         item(tr(MA_RENAME), RA_RENAME, false, user);
         item(tr(MA_DELETE), RA_DELETE, false, user);
         sep();
@@ -2338,6 +3030,25 @@ static void onMenuItem(int index) {
     }
     closeMenu();
     if (kind == MENU_SETTING) { setSetting(g.menuSetting, it.value); return; }
+    if (kind == MENU_RULE) {
+        int& field = g.menuSetting == 0 ? g.doc.base : g.doc.appMode;
+        if (field != it.value) { field = it.value; saveDoc(); }
+        return;
+    }
+    if (kind == MENU_CAT) {
+        if (it.value < 0 || it.value >= countOf(kCats)) return;
+        std::string all = kCats[it.value].lines;
+        int added = 0;
+        size_t p = 0;
+        while (p <= all.size()) {
+            size_t e = all.find('\n', p);
+            if (e == std::string::npos) e = all.size();
+            if (addRuleLine(g.menuSetting, all.substr(p, e - p), true)) ++added;
+            p = e + 1;
+        }
+        if (!added) showToast(tr(M_RULE_DUP), true);
+        return;
+    }
     if (kind == MENU_ROUTES) {
         if (it.value < 3) selectRoute("b:" + std::to_string(it.value));
         else if (it.value - 100 < (int)g.userLists.size()) selectRoute("u:" + plat::toUtf8(g.userLists[it.value - 100]));
@@ -2347,7 +3058,8 @@ static void onMenuItem(int index) {
         case RA_NEW:    newList(false); break;
         case RA_DUP:    newList(true); break;
         case RA_RENAME: startRouteRename(); break;
-        case RA_EDIT:   editList(); break;
+        case RA_EDIT:   openRules(); break;
+        case RA_TEXT:   editList(); break;
         case RA_DELETE: deleteList(); break;
         case RA_FOLDER: plat::openFolder(routingDir()); break;
     }
@@ -2460,7 +3172,28 @@ static void onButton(const Button& b) {
     if (b.group != GRP_LIST && g.confirmDel >= 0 && b.id != BID_DELETE) g.confirmDel = -1;
     switch (b.id) {
         case BID_SETTINGS: g.settingsOpen = true; g.pageScroll = 0; g.showTip = false; closeMenu(); endRename(true); break;
-        case BID_BACK:     closeSettings(); break;
+        case BID_BACK:
+            if (g.appsOpen) closePicker();
+            else if (g.rulesOpen) closeRules();
+            else closeSettings();
+            break;
+        case BID_FIELD:      startField(b.index); break;
+        case BID_RULE_ADD:   submitField(b.index); break;
+        case BID_RULE_DEL:   deleteRow(b.index); break;
+        case BID_RULE_COMBO:
+        case BID_RULE_CAT: {
+            int kind = b.id == BID_RULE_COMBO ? MENU_RULE : MENU_CAT;
+            if (g.menu == kind && g.menuSetting == b.index) closeMenu();
+            else { g.menuSetting = b.index; openMenu(kind, b.rect); }
+            break;
+        }
+        case BID_APPS_RUNNING: openPicker(); break;
+        case BID_APPS_BROWSE:  browseApp(); break;
+        case BID_RULES_TEXT:   plat::openInEditor(listPath(g.docName)); break;
+        case BID_PROC:
+            if (b.index >= 0 && b.index < (int)g.procs.size()) toggleApp(g.procs[b.index].name);
+            break;
+        case BID_PICK_REFRESH: scanProcs(); break;
         case BID_TUN:
             g.tun = !g.tun;
             regSet(L"Tun", g.tun ? 1u : 0u);
@@ -2548,9 +3281,18 @@ static void moveSelection(int d) {
     setActive(i);
 }
 
+static size_t editMax() { return g.editTarget == EDIT_FIELD ? 400 : 64; }
+
 static bool editKey(WPARAM k) {
     if (g.editIndex < 0) return false;
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (g.editTarget == EDIT_FIELD) {
+        if (k == VK_RETURN) { submitField(g.editIndex); return true; }
+        if (ctrl && k == 'V' && g.editIndex >= FLD_PROXY && g.editIndex <= FLD_BLOCK) {
+            std::wstring c = plat::clipboardText(g.hwnd);
+            if (c.find(L'\n') != std::wstring::npos) { pasteRules(g.editIndex - FLD_PROXY, c); return true; }
+        }
+    }
     if (k == VK_RETURN) endRename(true);
     else if (k == VK_ESCAPE) endRename(false);
     else if (ctrl && k == 'A') { g.editAll = true; redraw(); }
@@ -2559,7 +3301,8 @@ static bool editKey(WPARAM k) {
         c = c.substr(0, c.find_first_of(L"\r\n"));
         if (g.editAll) { g.editBuf.clear(); g.editAll = false; }
         g.editBuf += c;
-        if (g.editBuf.size() > 64) g.editBuf.resize(64);
+        if (g.editBuf.size() > editMax()) g.editBuf.resize(editMax());
+        if (g.editTarget == EDIT_FIELD && g.editIndex == FLD_FILTER) g.pageScroll = 0;
         redraw();
     } else if (k == VK_DELETE && g.editAll) { g.editBuf.clear(); g.editAll = false; redraw(); }
     return true;
@@ -2567,9 +3310,16 @@ static bool editKey(WPARAM k) {
 
 static void onKey(WPARAM k) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    if (g.settingsOpen) {   // the settings page only knows Esc / F5
-        if (k == VK_ESCAPE) { if (g.menu != MENU_NONE) closeMenu(); else closeSettings(); }
-        else if (k == VK_F5) updateAll(true);
+    if (pageOpen()) {   // pages only know Esc / F5
+        if (k == VK_ESCAPE) {
+            if (g.menu != MENU_NONE) closeMenu();
+            else if (g.appsOpen) closePicker();
+            else if (g.rulesOpen) closeRules();
+            else closeSettings();
+        } else if (k == VK_F5) {
+            if (g.appsOpen) scanProcs();
+            else if (!g.rulesOpen) updateAll(true);
+        }
         return;
     }
     if (ctrl && k == 'V') { importClipboard(); return; }
@@ -2987,12 +3737,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             const Button* b = buttonAt(x, y);
             if (g.editIndex >= 0) {
                 bool onField = b && ((g.editTarget == EDIT_PROFILE && b->id == BID_PROFILE && b->index == g.editIndex) ||
-                                     (g.editTarget == EDIT_ROUTE && b->id == BID_ROUTE));
+                                     (g.editTarget == EDIT_ROUTE && b->id == BID_ROUTE) ||
+                                     (g.editTarget == EDIT_FIELD && b->id == BID_FIELD && b->index == g.editIndex));
                 if (!onField) endRename(true);
             }
             if (g.menu != MENU_NONE && !ptIn(g.menuRect, x, y)) {
                 bool own = b && ((g.menu == MENU_ROUTES && b->id == BID_ROUTE) || (g.menu == MENU_ROUTE_ACT && b->id == BID_ROUTE_MORE) ||
-                                 (g.menu == MENU_SETTING && b->id == BID_SET_COMBO && b->index == g.menuSetting));
+                                 (g.menu == MENU_SETTING && b->id == BID_SET_COMBO && b->index == g.menuSetting) ||
+                                 (g.menu == MENU_RULE && b->id == BID_RULE_COMBO && b->index == g.menuSetting) ||
+                                 (g.menu == MENU_CAT && b->id == BID_RULE_CAT && b->index == g.menuSetting));
                 if (!own) { closeMenu(); return 0; }
             }
             if (b) {
@@ -3015,7 +3768,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     Button copy = *b;
                     bool field = g.editIndex >= 0 &&
                                  ((g.editTarget == EDIT_PROFILE && copy.id == BID_PROFILE && copy.index == g.editIndex) ||
-                                  (g.editTarget == EDIT_ROUTE && copy.id == BID_ROUTE));
+                                  (g.editTarget == EDIT_ROUTE && copy.id == BID_ROUTE) ||
+                                  (g.editTarget == EDIT_FIELD && copy.id == BID_FIELD && copy.index == g.editIndex));
                     if (field) { /* clicking the field keeps editing */ }
                     else onButton(copy);
                 }
@@ -3046,7 +3800,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             float x = toDip(pt.x), y = toDip(pt.y);
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (g.menu != MENU_NONE) return 0;
-            if (g.settingsOpen) {
+            if (pageOpen()) {
                 g.pageScroll = std::max(0.0f, g.pageScroll - delta / 120.0f * 72.0f);
                 redraw();
                 updateHover(x, y);
@@ -3075,8 +3829,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     g.editAll = false;
                 } else if (c >= 32 && c != 127) {
                     if (g.editAll) { g.editBuf.clear(); g.editAll = false; }
-                    if (g.editBuf.size() < 64) g.editBuf += c;
+                    if (g.editBuf.size() < editMax()) g.editBuf += c;
                 }
+                if (g.editTarget == EDIT_FIELD && g.editIndex == FLD_FILTER) g.pageScroll = 0;   // live search
                 redraw();
                 return 0;
             }
@@ -3273,12 +4028,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g.fMono    = makeFormat(monoFont, 11.5f);
     g.fPage    = makeFormat(displayFont, 28.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     g.fSmallTrim = makeFormat(uiFont, 12.0f);
+    g.fSmallWrap = makeFormat(uiFont, 12.0f);
+    if (g.fSmallWrap) g.fSmallWrap->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     if (!g.fText || !g.fSmall || !g.fTrim || !g.fStrong || !g.fHead || !g.fTitle || !g.fIcon || !g.fIconSm ||
         !g.fBigIcon || !g.fMono) return 1;
     DWRITE_TRIMMING trim = { DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0 };
     if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fTrim, &g.ellipsis))) g.fTrim->SetTrimming(&trim, g.ellipsis);
     if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fMono, &g.ellipsisMono))) g.fMono->SetTrimming(&trim, g.ellipsisMono);
-    if (!g.fPage || !g.fSmallTrim) return 1;
+    if (!g.fPage || !g.fSmallTrim || !g.fSmallWrap) return 1;
     if (SUCCEEDED(g.dwrite->CreateEllipsisTrimmingSign(g.fSmallTrim, &g.ellipsisSmall))) g.fSmallTrim->SetTrimming(&trim, g.ellipsisSmall);
 
     loadProfiles();
@@ -3363,7 +4120,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     SafeRelease(g.fText); SafeRelease(g.fSmall); SafeRelease(g.fTrim); SafeRelease(g.fStrong);
     SafeRelease(g.fHead); SafeRelease(g.fTitle); SafeRelease(g.fIcon); SafeRelease(g.fIconSm);
     SafeRelease(g.fBigIcon); SafeRelease(g.fMono); SafeRelease(g.ellipsis); SafeRelease(g.ellipsisMono);
-    SafeRelease(g.fPage); SafeRelease(g.fSmallTrim); SafeRelease(g.ellipsisSmall);
+    SafeRelease(g.fPage); SafeRelease(g.fSmallTrim); SafeRelease(g.fSmallWrap); SafeRelease(g.ellipsisSmall);
+    releaseProcs();
     closeLogFile();
     SafeRelease(g.roundCap); SafeRelease(g.dwrite); SafeRelease(g.d2d);
     CoUninitialize();

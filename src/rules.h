@@ -11,6 +11,11 @@
 //     DOMAIN-SUFFIX,t.me,PROXY   IP-CIDR,1.2.3.0/24,DIRECT,no-resolve
 //     PROCESS-NAME,x.exe,DIRECT  DST-PORT,25,REJECT  NETWORK,UDP,...
 //     AND,((DST-PORT,443),(NETWORK,UDP)),REJECT    MATCH,DIRECT
+//
+//   apps = all | except | only                     (which programs use the VPN)
+//   [apps]                                         (one program per line: Telegram.exe)
+//     except: the programs always go direct; only: just they use the VPN, by the
+//     rules above; everything else goes direct.
 #pragma once
 #include <string>
 #include <vector>
@@ -19,6 +24,7 @@ namespace rules {
 
 enum Action { ACT_PROXY = 0, ACT_DIRECT, ACT_BLOCK, ACT_COUNT };
 enum Base { BASE_BLOCKED = 0, BASE_EXCEPT_RU, BASE_ALL, BASE_DIRECT, BASE_COUNT };
+enum AppMode { APPS_ALL = 0, APPS_EXCEPT, APPS_ONLY, APPS_COUNT };
 
 struct Rule {
     int action = ACT_PROXY;
@@ -34,9 +40,26 @@ struct List {
     int finalAction = -1;               // MATCH,<action>: overrides what the base sends "elsewhere"
     std::vector<Rule> rules;            // evaluation order: block, direct, proxy
     std::vector<int> badLines;          // 1-based
+    int appMode = APPS_ALL;
+    std::vector<std::string> apps;      // program names ("Telegram.exe")
+};
+
+// The list as the editor sees it: lines kept as written, per section.
+struct Doc {
+    int base = BASE_BLOCKED;
+    int appMode = APPS_ALL;
+    std::vector<std::string> apps;
+    std::vector<std::string> lines[ACT_COUNT];   // [proxy] [direct] [block]
+    std::vector<std::string> other;              // MATCH lines and lines outside sections
 };
 
 void parse(const std::string& text, List& out, int defaultBase = BASE_BLOCKED);
+
+void parseDoc(const std::string& text, Doc& out);
+// Text of the file (UTF-8 with BOM, CRLF); 'header' is prepended as is (comments).
+std::string writeDoc(const Doc& d, const std::string& header);
+bool validRule(const std::string& line);   // one line of a section, either syntax
+std::string appName(const std::string& s); // "C:\x\Foo.exe" / "process:Foo.exe" -> "Foo.exe"; "" if not a name
 
 const char* baseKey(int base);          // "blocked", "except-ru", "all", "direct"
 int baseFromKey(const std::string& k);  // -1 if unknown
