@@ -41,6 +41,7 @@
 #include <netioapi.h>
 #include <commdlg.h>
 #include <memory>
+#include <climits>
 #include <map>
 #include <deque>
 #include <ctime>
@@ -105,6 +106,7 @@ enum {
 static const UINT WM_SUB_DONE = WM_APP + 40;    // lParam: SubResult* (delete it)
 static const UINT WM_TEST_DONE = WM_APP + 41;   // lParam: TestDone* (delete it)
 static const UINT WM_CHECK_DONE = WM_APP + 42;  // wParam: connection serial, lParam: tester::Result* (delete it)
+static const UINT WM_STOP_DONE = WM_APP + 43;   // wParam: 0 = a core stopped, 1 = the TUN adapter wait ended
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
 
@@ -164,6 +166,7 @@ enum ButtonId {
     BID_APPS_RUNNING, BID_APPS_BROWSE, BID_RULES_TEXT, BID_PROC, BID_PICK_REFRESH,
     BID_SUB_REFRESH, BID_SUB_DEL, BID_SUB_RENAME, BID_GROUP,              // list groups: index = subscription
     BID_TEST, BID_TEST_ALL,                                               // server checks
+    BID_RULES_SAVE, BID_RULES_CANCEL,                                     // rules page bottom bar
 };
 enum Group { GRP_BAR = 0, GRP_MAIN, GRP_LIST, GRP_PAGE, GRP_MENU };
 enum MenuKind { MENU_NONE = 0, MENU_ROUTES, MENU_ROUTE_ACT, MENU_SETTING, MENU_RULE, MENU_CAT, MENU_TEST, MENU_TEST_ALL };
@@ -187,6 +190,7 @@ struct Button {
     bool danger = false;        // red filled (delete confirmation)
     bool dim = false;           // quiet icon (row actions)
     bool filled = false;        // standard (filled) button
+    bool accentFill = false;    // ... in the accent colour (the main action)
     Group group = GRP_BAR;
     int key() const { return (int)id * 4096 + index; }
 };
@@ -345,6 +349,15 @@ struct App {
     bool checkFail = false, checkBusy = false;
     std::wstring checkErr;
     unsigned connSerial = 0;           // so a check from an older connection is ignored
+    // the core is stopped on worker threads; a start waits for them (no frozen window)
+    int stopsPending = 0, tunWaits = 0;
+    bool startPending = false, tunWaited = false;
+    int busySetting = -1;              // settings row that triggered the running reconnect
+    bool preferHy2 = true;
+    struct {                           // automatic server choice
+        bool on = false, manual = false, reconnect = false;
+        std::vector<std::string> links;
+    } pick;
 
     // tray
     NOTIFYICONDATAW nid = {};
@@ -985,7 +998,7 @@ enum SetId {
     SET_CONNECT_START = 0, SET_AUTOSTART, SET_CLOSE_TRAY, SET_AUTOUPD,
     SET_DNS_REMOTE, SET_DNS_DIRECT, SET_FAKEIP, SET_IPV6, SET_LEAK, SET_ADS,
     SET_FRAGMENT, SET_MUX, SET_HY2_UP, SET_HY2_DOWN, SET_HY2_HOP,
-    SET_TUN_STACK, SET_TUN_MTU, SET_LANG, SET_THEME, SET_LOGFILE, SET_LOGLEVEL, SET_COUNT
+    SET_TUN_STACK, SET_TUN_MTU, SET_LANG, SET_THEME, SET_LOGFILE, SET_LOGLEVEL, SET_PREFER_HY2, SET_COUNT
 };
 enum SetAction { SA_REPORT = 1, SA_LOGDIR, SA_CHECKUPD };
 
@@ -999,6 +1012,7 @@ template <class T, size_t N> static int countOf(const T (&)[N]) { return (int)N;
 static int getSetting(int id) {
     switch (id) {
         case SET_CONNECT_START: return g.connectOnStart;
+        case SET_PREFER_HY2:    return g.preferHy2;
         case SET_AUTOSTART:     return g.autostart;
         case SET_CLOSE_TRAY:    return g.closeToTray;
         case SET_AUTOUPD:       return g.autoUpdate;
@@ -1053,6 +1067,7 @@ static void setSetting(int id, int v) {
     bool net = false;   // affects the core config: reconnect
     switch (id) {
         case SET_CONNECT_START: g.connectOnStart = v != 0; regSet(L"ConnectOnStart", v); break;
+        case SET_PREFER_HY2:    g.preferHy2 = v != 0; regSet(L"PreferHy2", v); break;
         case SET_AUTOSTART: {
             std::wstring err;
             HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
@@ -1085,7 +1100,10 @@ static void setSetting(int id, int v) {
             break;
         case SET_LOGLEVEL:   g.logLevel = v; regSet(L"LogLevel", v); net = true; break;
     }
-    if (net) reconnect();
+    if (net) {
+        g.busySetting = id;   // a spinner by this row while the core restarts
+        reconnect();
+    }
     redraw();
 }
 
@@ -1159,6 +1177,7 @@ static void layoutSettingsPage() {
     toggle(SET_AUTOSTART, 0xE770, S_AUTOSTART, D_AUTOSTART);
     toggle(SET_CLOSE_TRAY, 0xE73F, S_CLOSE_TRAY, D_CLOSE_TRAY);
     toggle(SET_AUTOUPD, 0xE895, S_AUTO_UPDATE, D_AUTO_UPDATE);
+    toggle(SET_PREFER_HY2, 0xE945, S_PREFER_HY2, D_PREFER_HY2);
     card(0xE968, tr(S_LOCAL_PROXY), trf(F_LOCAL_PROXY2, kSocksPort, kSocksPort + 1));
 
     section(SEC_DNS);
@@ -1251,9 +1270,22 @@ static void pageNote(float x0, float x1, float& y, const std::wstring& t, bool w
     y += h + 6;
 }
 
+static const float kRulesBarH = 60;
+
 static void layoutRulesPage() {
     float x0, x1, y;
     pageBegin(x0, x1, y);
+    g.pageRect.bottom = g.H - kRulesBarH;   // Save / Cancel bar below the page
+    {
+        float by = g.H - kRulesBarH + 13, bx = x1;
+        float w = std::max(110.0f, measureText(g.fText, tr(L_SAVE)) + 40);
+        Button& s = pushButton(D2D1::RectF(bx - w, by, bx, by + 34), BID_RULES_SAVE);
+        s.text = tr(L_SAVE); s.filled = true; s.accentFill = true; s.enabled = g.docDirty;
+        bx -= w + 8;
+        w = std::max(110.0f, measureText(g.fText, tr(L_CANCEL)) + 40);
+        Button& c = pushButton(D2D1::RectF(bx - w, by, bx, by + 34), BID_RULES_CANCEL);
+        c.text = tr(L_CANCEL); c.filled = true;
+    }
     addItem(g.pageItems, SI_TEXT, D2D1::RectF(x0, y, x1, y + 44), trf(F_RULES_TITLE, g.docName.c_str()), g.fPage, T.textPri);
     y += 46;
     pageNote(x0, x1, y, tr(R_SUB), false, 20);
@@ -1363,7 +1395,7 @@ static void layoutRulesPage() {
         b.text = tr(L_OPEN); b.filled = true;
     }
     y += 24;
-    g.pageContentH = y + g.pageScroll - g.rowH;
+    g.pageContentH = y + g.pageScroll - g.rowH + kRulesBarH;
 }
 
 static void layoutPickerPage() {
@@ -1469,6 +1501,7 @@ static void paintProcRow(const Button& b) {
     if (b.active) drawGlyph(glyph::Check, D2D1::RectF(r.right - 46, r.top, r.right - 12, r.bottom), g.fIcon, g.accent);
 }
 
+
 static void paintPage() {
     g.rt->PushAxisAlignedClip(g.pageRect, D2D1_ANTIALIAS_MODE_ALIASED);
     drawItems(g.pageItems);
@@ -1504,6 +1537,8 @@ static void paintPage() {
         if (b.group != GRP_PAGE) continue;
         bool hot = b.key() == g.hotKey && b.enabled;
         bool pressed = hot && b.key() == g.pressedKey;
+        if (g.busySetting >= 0 && isBusy() && (b.id == BID_SET_TOGGLE || b.id == BID_SET_COMBO) && b.index == g.busySetting)
+            paintSpinner(D2D1::Point2F(b.rect.left - 18, (b.rect.top + b.rect.bottom) / 2), 8, 2.0f, g.accent);
         if (b.id == BID_SET_TOGGLE) drawToggle(b.rect, b.active, hot, pressed, true);
         else if (b.id == BID_SET_COMBO || b.id == BID_RULE_COMBO) drawComboBox(b.rect, b.text, hot, pressed, b.active);
         else if (b.id == BID_FIELD) paintField(b);
@@ -1511,6 +1546,14 @@ static void paintPage() {
         else drawButton(b);
     }
     g.rt->PopAxisAlignedClip();
+    if (g.rulesOpen && !g.appsOpen) {   // Save / Cancel bar
+        fillRect(D2D1::RectF(0, g.pageRect.bottom, g.W, g.pageRect.bottom + 1), ink(0.08f));
+        for (auto& b : g.buttons) if (b.id == BID_RULES_SAVE || b.id == BID_RULES_CANCEL) drawButton(b);
+        if (g.docDirty)
+            for (auto& b : g.buttons)
+                if (b.id == BID_RULES_CANCEL)
+                    drawText(tr(M_UNSAVED), D2D1::RectF(24, b.rect.top, b.rect.left - 16, b.rect.bottom), g.fSmallTrim, T.textSec);
+    }
 
     float viewH = g.pageRect.bottom - g.pageRect.top;
     if (g.pageContentH > viewH + 1) {
@@ -1581,7 +1624,7 @@ static void layout() {
     g.H = toDip(rc.bottom - rc.top);
     const float W = g.W, H = g.H;
     g.rowH = g.customFrame ? 48.0f : 40.0f;
-    g.barH = pageOpen() ? 0.0f : 44.0f;
+    g.barH = pageOpen() ? ((g.rulesOpen && !g.appsOpen) ? kRulesBarH : 0.0f) : 44.0f;
     s_bh = 32;
 
     // --- caption buttons ---------------------------------------------------------
@@ -1765,6 +1808,14 @@ static void drawButton(const Button& b) {
         } else {
             drawText(b.text, b.rect, g.fSmall, col, DWRITE_TEXT_ALIGNMENT_CENTER);
         }
+        return;
+    }
+    if (b.filled && b.accentFill && b.enabled) {
+        D2D1_COLOR_F a = g.accent;
+        if (hot) a = D2D1::ColorF(std::min(1.0f, a.r + 0.06f), std::min(1.0f, a.g + 0.06f), std::min(1.0f, a.b + 0.06f));
+        if (pressed) a.a = 0.85f;
+        fillRound(b.rect, rad, a);
+        drawText(b.text, b.rect, g.fText, T.onAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
         return;
     }
     if (b.filled) {
@@ -2338,6 +2389,7 @@ static void showMain() {
 // ---------------------------------------------------------------------------
 static void setConn(int s) {
     g.conn = s;
+    if (!isBusy()) g.busySetting = -1;
     if (isBusy() || core::updating()) SetTimer(g.hwnd, TIMER_SPIN, 16, nullptr);
     updateTray();
     redraw();
@@ -2464,16 +2516,20 @@ static bool buildConfig(const Profile* p, int& engine, std::string& cfg, std::ve
 
 // Both cores create the adapter "NineRay". Wintun removes it a moment after the old
 // core exits; starting the next core before that makes it fail with "already exists".
-static void waitTunGone(DWORD ms) {
-    ULONGLONG until = GetTickCount64() + ms;
+// Both cores create the adapter "NineRay"; Wintun removes it a moment after the old core
+// exits, and a new core started before that fails with "already exists".
+static bool tunPresent() {
     NET_LUID luid;
+    return ConvertInterfaceAliasToLuid(L"NineRay", &luid) == NO_ERROR;
+}
+
+static DWORD WINAPI tunWaitThread(LPVOID) {
+    ULONGLONG until = GetTickCount64() + 5000;
     bool waited = false;
-    while (ConvertInterfaceAliasToLuid(L"NineRay", &luid) == NO_ERROR) {
-        if (GetTickCount64() >= until) { addLog(tr(LOG_TUN_BUSY)); return; }
-        waited = true;
-        Sleep(100);
-    }
+    while (tunPresent() && GetTickCount64() < until) { waited = true; Sleep(100); }
     if (waited) Sleep(200);
+    PostMessageW(g.hwnd, WM_STOP_DONE, 1, 0);
+    return 0;
 }
 
 #ifndef NR_NO_TUNCHECK
@@ -2506,7 +2562,19 @@ static std::wstring otherTunAdapter() {
 static std::wstring otherTunAdapter() { return L""; }
 #endif
 
+static void proceedStart();
+
+// Starting is asked for here; it happens in startCoreNow() once the previous core is gone
+// and its adapter removed, both waited for on worker threads.
 static bool startCore() {
+    g.startPending = true;
+    g.tunWaited = false;
+    setConn(g.conn == CS_RECONNECTING ? CS_RECONNECTING : CS_CONNECTING);
+    proceedStart();
+    return true;
+}
+
+static bool startCoreNow() {
     const Profile* p = activeProf();
     if (!p) { g.wantOn = false; setConn(CS_OFF); showToast(tr(M_NEED_PROFILE)); return false; }
     std::string perr, cfg;
@@ -2527,8 +2595,6 @@ static bool startCore() {
         addLog(trf(F_LOG_OTHER_VPN, other.c_str()));
         if (g.conn != CS_RECONNECTING) showToast(trf(F_OTHER_VPN, other.c_str()), true);
     }
-    g.runner.stop();      // only ever one core: the old one is gone before the next starts
-    waitTunGone(5000);
     addLog(trf(F_LOG_START, engine == core::ENG_SINGBOX ? L"sing-box" : L"Xray", p->summary.c_str()));
     std::wstring err;
     ok = g.runner.start(g.hwnd, engine, cfg, err, engine == core::ENG_SINGBOX && g.sbViaFile);
@@ -2585,6 +2651,30 @@ static void connect() {
     launch();
 }
 
+// Stops the running core without blocking the window (see startCore()).
+static void stopRunner() {
+    if (g.runner.stopAsync(g.hwnd, WM_STOP_DONE)) ++g.stopsPending;
+}
+
+static void proceedStart() {
+    if (!g.startPending || g.stopsPending > 0 || g.tunWaits > 0) return;
+    if (!g.tunWaited && tunPresent()) {
+        g.tunWaited = true;
+        HANDLE th = CreateThread(nullptr, 0, tunWaitThread, nullptr, 0, nullptr);
+        if (th) { CloseHandle(th); ++g.tunWaits; return; }
+    }
+    if (g.tunWaited && tunPresent()) addLog(tr(LOG_TUN_BUSY));
+    g.startPending = false;
+    if (!g.wantOn) return;
+    startCoreNow();
+}
+
+static void onStopDone(WPARAM what) {
+    if (what == 0) { if (g.stopsPending > 0) --g.stopsPending; }
+    else if (g.tunWaits > 0) --g.tunWaits;
+    proceedStart();
+}
+
 static void stopCore() {
     KillTimer(g.hwnd, TIMER_CONNECT);
     KillTimer(g.hwnd, TIMER_CHECK);
@@ -2596,19 +2686,9 @@ static void stopCore() {
         plat::systemProxyRestore(kProxyBackup);
         g.sysProxy = false;
     }
-    if (g.runner.running()) {
-        int prev = g.conn;
-        g.conn = CS_STOPPING;
-        redraw();
-        UpdateWindow(g.hwnd);
-        HCURSOR old = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-        g.runner.stop();
-        SetCursor(old);
-        addLog(tr(LOG_STOP));
-        g.conn = prev;
-    } else {
-        g.runner.stop();
-    }
+    g.startPending = false;
+    if (g.runner.running()) addLog(tr(LOG_STOP));
+    stopRunner();
 }
 
 static void disconnect() {
@@ -2648,7 +2728,7 @@ static void onConnected() {
 static void onCoreFailed(const std::wstring& why) {
     KillTimer(g.hwnd, TIMER_CONNECT);
     KillTimer(g.hwnd, TIMER_STATS);
-    g.runner.stop();
+    stopRunner();
     if (g.switchToFile && g.wantOn) {   // this sing-box can't read stdin: use a temp file once
         g.switchToFile = false;
         g.sbViaFile = true;
@@ -2753,7 +2833,7 @@ static std::string headerValue(const std::string& headers, const char* name) {
 
 // The subscription's servers are replaced by 'found'. A server keeps its name (and stays
 // the active one) when its link is unchanged or, failing that, when its #name is the same.
-static void mergeSub(Sub& s, const std::vector<std::string>& found) {
+static bool mergeSub(Sub& s, const std::vector<std::string>& found, bool deferChange) {
     const Profile* ap = activeProf();
     const bool hadActive = ap != nullptr;
     const std::string aSub = ap ? ap->sub : "", aLink = ap ? ap->link : "";
@@ -2816,11 +2896,14 @@ static void mergeSub(Sub& s, const std::vector<std::string>& found) {
     if (g.editTarget == EDIT_PROFILE) g.editIndex = -1;
     saveProfiles();
     updateTray();
-    if (changed) {
+    if (changed && !deferChange) {
         if (g.activeProfile < 0) { if (g.conn != CS_OFF) disconnect(); }
         else reconnect();
     }
+    return changed;
 }
+
+static void startAutoPick(const std::vector<std::string>& linksToCheck, bool manual, bool needReconnect);
 
 static void onSubDone(SubResult* r) {
     std::unique_ptr<SubResult> guard(r);
@@ -2865,9 +2948,17 @@ static void onSubDone(SubResult* r) {
         return;
     }
     s->error.clear();
+    const bool firstTime = s->last <= 0;
     s->last = _time64(nullptr);
     std::wstring title = s->title;
-    mergeSub(*s, found);
+    const bool hadActive = activeProf() != nullptr;
+    // new subscription, or the server in use is gone / changed: choose by checking them
+    const bool changed = mergeSub(*s, found, true);
+    if (firstTime || changed || !hadActive) {
+        std::vector<std::string> mine;
+        for (auto& p : g.profiles) if (p.sub == s->id) mine.push_back(p.link);
+        startAutoPick(mine, false, changed);
+    }
     for (auto& l : found) if (!l.empty()) SecureZeroMemory(&l[0], l.size());
     addLog(trf(F_LOG_SUB, title.c_str(), trf(F_SUB_SERVERS, (int)found.size()).c_str()));
     if (r->manual) showToast(trf(F_SUB_DONE, title.c_str(), (int)found.size()));
@@ -3014,6 +3105,8 @@ static void testAll(int kind) {
 }
 
 static void stopTests() {
+    g.pick.on = false;
+    g.pick.reconnect = false;
     g.testQueue.clear();
     for (auto& kv : g.tests) kv.second.queued = false;
     redraw();
@@ -3026,6 +3119,82 @@ static void clearTests() {
         else it = g.tests.erase(it);
     }
     redraw();
+}
+
+// --- automatic server choice: check the delay of the given servers, then take a working
+// Hysteria2 one if preferred (else any), the fastest; among close results the one that
+// comes first in the list (so the order in the subscription decides ties).
+static std::vector<int> fullOrder() {
+    std::vector<int> o;
+    for (size_t i = 0; i < g.profiles.size(); ++i) {
+        bool known = false;
+        for (auto& s : g.subs) if (s.id == g.profiles[i].sub) known = true;
+        if (!known) o.push_back((int)i);
+    }
+    for (auto& s : g.subs)
+        for (size_t i = 0; i < g.profiles.size(); ++i) if (g.profiles[i].sub == s.id) o.push_back((int)i);
+    return o;
+}
+
+static void finishPick() {
+    g.pick.on = false;
+    const bool needReconnect = g.pick.reconnect;
+    g.pick.reconnect = false;
+    std::vector<int> cand;
+    for (int i : fullOrder()) {
+        const Profile& p = g.profiles[i];
+        if (std::find(g.pick.links.begin(), g.pick.links.end(), p.link) == g.pick.links.end()) continue;
+        auto it = g.tests.find(p.link);
+        if (it != g.tests.end() && it->second.ms >= 0 && !it->second.pingFail) cand.push_back(i);
+    }
+    if (cand.empty()) {
+        showToast(tr(M_PICK_NONE), true);
+        if (needReconnect) reconnect();
+        return;
+    }
+    if (g.preferHy2) {
+        std::vector<int> hy;
+        for (int i : cand) if (g.profiles[i].kind == links::K_HY2) hy.push_back(i);
+        if (!hy.empty()) cand.swap(hy);
+    }
+    int best = INT_MAX;
+    for (int i : cand) best = std::min(best, g.tests[g.profiles[i].link].ms);
+    int choice = cand[0];
+    for (int i : cand)
+        if (g.tests[g.profiles[i].link].ms <= best * 13 / 10 + 30) { choice = i; break; }
+    const bool same = choice == g.activeProfile;
+    if (!same) {
+        g.activeProfile = choice;
+        saveProfiles();
+        updateTray();
+        reconnect();
+    } else if (needReconnect) {
+        reconnect();
+    }
+    if (!same || g.pick.manual) showToast(trf(F_PICK_DONE, g.profiles[choice].name.c_str()));
+    redraw();
+}
+
+static void pickCheckDone() {
+    if (!g.pick.on) return;
+    for (auto& l : g.pick.links) {
+        auto it = g.tests.find(l);
+        if (it != g.tests.end() && (it->second.queued || it->second.running == 1 + tester::PING)) return;
+    }
+    finishPick();
+}
+
+static void startAutoPick(const std::vector<std::string>& linksToCheck, bool manual, bool needReconnect) {
+    if (linksToCheck.empty()) { if (needReconnect) reconnect(); return; }
+    g.pick.on = true;
+    g.pick.manual = manual;
+    g.pick.reconnect = g.pick.reconnect || needReconnect;
+    g.pick.links = linksToCheck;
+    for (auto& l : linksToCheck)
+        if (const Profile* p = profileByLink(l)) queueTest(*p, tester::PING);
+    showToast(tr(S_PICKING));
+    pumpTests();
+    pickCheckDone();
 }
 
 static void onTestDone(TestDone* d) {
@@ -3041,6 +3210,7 @@ static void onTestDone(TestDone* d) {
         if (!d->r.ok && p) addLog(trf(F_LOG_TEST, p->name.c_str(), d->r.error.c_str()));
     }
     pumpTests();
+    pickCheckDone();
 }
 
 // --- traffic check: a request through the running core's "check" inbound, which always
@@ -3254,10 +3424,18 @@ static void deleteList() {
 
 static void loadDoc();
 static void checkListChanged() {
-    if (g.rulesOpen) {
+    if (g.rulesOpen) {   // edited in Notepad meanwhile: take it, unless there are unsaved edits here
         uint64_t t = plat::fileTime(listPath(g.docName));
-        if (t && t != g.docMtime) { loadDoc(); g.docDirty = true; redraw(); }
-        return;   // applied when the page closes
+        if (t && t != g.docMtime && !g.docDirty) {
+            loadDoc();
+            loadList(true);
+            if (g.conn == CS_ON || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING) {
+                reconnect();
+                showToast(tr(M_RULES_APPLYING));
+            }
+            redraw();
+        }
+        return;
     }
     if (builtinSel() >= 0) return;
     uint64_t t = plat::fileTime(listPath(userSel()));
@@ -3286,16 +3464,17 @@ static std::string listHeader() {
     return out;
 }
 
+// Edits stay in memory until "Save".
 static void saveDoc() {
-    if (g.docName.empty()) return;
-    std::wstring p = listPath(g.docName);
-    if (plat::writeFile(p, rules::writeDoc(g.doc, listHeader()))) {
-        g.docDirty = true;
-        g.docMtime = plat::fileTime(p);
-    } else {
-        showToast(p, true);
-    }
+    g.docDirty = true;
     redraw();
+}
+
+static bool writeDocFile() {
+    std::wstring p = listPath(g.docName);
+    if (!plat::writeFile(p, rules::writeDoc(g.doc, listHeader()))) { showToast(p, true); return false; }
+    g.docMtime = plat::fileTime(p);
+    return true;
 }
 
 static bool addApp(const std::string& raw, bool quiet) {
@@ -3414,6 +3593,7 @@ static void openRules() {
     g.docName = userSel();
     loadDoc();
     g.docDirty = false;
+    g.pageScroll = 0;
     for (auto& f : g.fieldBuf) f.clear();
     g.rulesOpen = true;
     g.appsOpen = false;
@@ -3423,21 +3603,37 @@ static void openRules() {
     redraw();
 }
 
-static void closeRules() {
-    if (!g.rulesOpen) return;
+static void leaveRules() {
     endRename(true);
     closeMenu();
     g.rulesOpen = g.appsOpen = false;
+    g.docDirty = false;
     releaseProcs();
-    if (g.docDirty) {
-        g.docDirty = false;
-        loadList(true);
-        if (g.conn == CS_ON || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING) {
-            reconnect();
-            if (g.toast.empty() || !g.toastError) showToast(tr(M_LIST_APPLIED));
-        }
-    }
     redraw();
+}
+
+static void saveRules() {
+    endRename(true);
+    if (g.docDirty && !writeDocFile()) return;
+    bool changed = g.docDirty;
+    leaveRules();
+    if (!changed) return;
+    loadList(true);
+    if (g.conn == CS_ON || g.conn == CS_CONNECTING || g.conn == CS_RECONNECTING) {
+        reconnect();
+        showToast(tr(M_RULES_APPLYING));
+    } else {
+        showToast(tr(M_RULES_SAVED));
+    }
+}
+
+static void cancelRules() { leaveRules(); }
+
+// Back / Esc: nothing changed -> leave; otherwise ask for Save or Cancel.
+static void closeRules() {
+    if (!g.rulesOpen) return;
+    if (g.docDirty) { showToast(tr(M_UNSAVED), true); return; }
+    leaveRules();
 }
 
 #ifndef NR_NO_PICKER
@@ -3648,6 +3844,7 @@ static void openMenu(int kind, const D2D1_RECT_F& anchor) {
         bool busy = !g.testQueue.empty() || g.testsRunning > 0;
         item(tr(MT_PING_ALL), tester::PING);
         item(tr(MT_SPEED_ALL), tester::SPEED);
+        item(tr(MT_PICK_BEST), 12, false, !g.pick.on);
         sep();
         item(tr(MT_STOP), 10, false, !g.testQueue.empty());
         item(tr(MT_CLEAR), 11, false, !g.tests.empty() || busy);
@@ -3702,7 +3899,11 @@ static void onMenuItem(int index) {
         return;
     }
     if (kind == MENU_TEST_ALL) {
-        if (it.value == 10) stopTests();
+        if (it.value == 12) {
+            std::vector<std::string> all;
+            for (auto& p : g.profiles) if (p.valid) all.push_back(p.link);
+            startAutoPick(all, true, false);
+        } else if (it.value == 10) stopTests();
         else if (it.value == 11) clearTests();
         else testAll(it.value);
         return;
@@ -3745,7 +3946,15 @@ static void togglePower() {
 static void quitApp() {
     g.quitting = true;
     if (IsWindowVisible(g.hwnd)) saveWindowState();
+    ShowWindow(g.hwnd, SW_HIDE);
     disconnect();
+    // let the cores finish their clean shutdown (routes, filters) before we go
+    ULONGLONG until = GetTickCount64() + 6000;
+    while (g.stopsPending > 0 && GetTickCount64() < until) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, WM_STOP_DONE, WM_STOP_DONE, PM_REMOVE)) onStopDone(msg.wParam);
+        if (g.stopsPending > 0) Sleep(20);
+    }
     removeTray();
     DestroyWindow(g.hwnd);
 }
@@ -3927,7 +4136,12 @@ static void onButton(const Button& b) {
         }
         case BID_APPS_RUNNING: openPicker(); break;
         case BID_APPS_BROWSE:  browseApp(); break;
-        case BID_RULES_TEXT:   plat::openInEditor(listPath(g.docName)); break;
+        case BID_RULES_TEXT:
+            if (g.docDirty) showToast(tr(M_SAVE_FIRST), true);
+            else plat::openInEditor(listPath(g.docName));
+            break;
+        case BID_RULES_SAVE:   saveRules(); break;
+        case BID_RULES_CANCEL: cancelRules(); break;
         case BID_PROC:
             if (b.index >= 0 && b.index < (int)g.procs.size()) toggleApp(g.procs[b.index].name);
             break;
@@ -4288,6 +4502,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_TEST_DONE:
             onTestDone((TestDone*)lp);
+            return 0;
+        case WM_STOP_DONE:
+            onStopDone(wp);
             return 0;
         case WM_CHECK_DONE:
             onCheckDone((unsigned)wp, (tester::Result*)lp);
@@ -4751,6 +4968,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
     g.connectOnStart = regGet(L"ConnectOnStart", 0) != 0;
     g.autoUpdate = regGet(L"AutoUpdate", 1) != 0;
     g.ipv6 = regGet(L"IPv6", 0) != 0;
+    g.preferHy2 = regGet(L"PreferHy2", 1) != 0;
     g.tun = regGet(L"Tun", 1) != 0;
     g.fakeip = regGet(L"FakeIP", 0) != 0;
     g.mux = regGet(L"Mux", 0) != 0;

@@ -109,6 +109,11 @@ enum StrId {
     F_ABOUT,
     F_RULES_TITLE,
     R_SUB,
+    L_CANCEL,
+    M_RULES_SAVED,
+    M_RULES_APPLYING,
+    M_UNSAVED,
+    M_SAVE_FIRST,
     SEC_R_GENERAL,
     S_R_BASE,
     D_R_BASE,
@@ -192,6 +197,12 @@ enum StrId {
     F_CHECK_FAIL,
     F_LOG_CHECK,
     S_CHECK_OK,
+    S_PREFER_HY2,
+    D_PREFER_HY2,
+    MT_PICK_BEST,
+    S_PICKING,
+    F_PICK_DONE,
+    M_PICK_NONE,
     S_PAGE_TITLE,
     T_BACK,
     SEC_CONNECTION,
@@ -380,7 +391,12 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"Local proxy for apps: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  shell for Xray and sing-box  \u00B7  haos9cr",   // F_ABOUT
     L"Rules: %s",   // F_RULES_TITLE
-    L"Changes are saved right away and applied when you leave this page",   // R_SUB
+    L"Changes take effect after \u201CSave\u201D",   // R_SUB
+    L"Cancel",   // L_CANCEL
+    L"Rules saved",   // M_RULES_SAVED
+    L"Rules changed, reconnecting\u2026",   // M_RULES_APPLYING
+    L"There are unsaved changes: \u201CSave\u201D or \u201CCancel\u201D",   // M_UNSAVED
+    L"Save or cancel the changes first",   // M_SAVE_FIRST
     L"General",   // SEC_R_GENERAL
     L"Everything else",   // S_R_BASE
     L"What happens to traffic that no rule below matches",   // D_R_BASE
@@ -464,6 +480,12 @@ static const wchar_t* const kStrEn[STR_COUNT] = {
     L"the server doesn't pass traffic (%s)",   // F_CHECK_FAIL
     L"--- traffic check: %s",   // F_LOG_CHECK
     L"traffic goes through the server",   // S_CHECK_OK
+    L"Prefer Hysteria2",   // S_PREFER_HY2
+    L"When a server is chosen automatically, a working Hysteria2 server wins",   // D_PREFER_HY2
+    L"Pick the best server",   // MT_PICK_BEST
+    L"Checking the servers\u2026",   // S_PICKING
+    L"Server chosen: %s",   // F_PICK_DONE
+    L"No server answered; keeping the current one",   // M_PICK_NONE
     L"Settings",   // S_PAGE_TITLE
     L"Back  (Esc)",   // T_BACK
     L"Connection",   // SEC_CONNECTION
@@ -649,7 +671,12 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0439 \u043F\u0440\u043E\u043A\u0441\u0438 \u0434\u043B\u044F \u043F\u0440\u043E\u0433\u0440\u0430\u043C\u043C: SOCKS5 127.0.0.1:%d, HTTP :%d",   // F_LOCAL_PROXY
     L"NineRay %hs  \u00B7  \u043E\u0431\u043E\u043B\u043E\u0447\u043A\u0430 \u0434\u043B\u044F Xray \u0438 sing-box  \u00B7  haos9cr",   // F_ABOUT
     L"\u041F\u0440\u0430\u0432\u0438\u043B\u0430: %s",   // F_RULES_TITLE
-    L"\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u044E\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443 \u0438 \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u044E\u0442\u0441\u044F \u043F\u0440\u0438 \u0432\u044B\u0445\u043E\u0434\u0435 \u0441\u043E \u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B",   // R_SUB
+    L"\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0432\u0441\u0442\u0443\u043F\u044F\u0442 \u0432 \u0441\u0438\u043B\u0443 \u043F\u043E\u0441\u043B\u0435 \u00AB\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C\u00BB",   // R_SUB
+    L"\u041E\u0442\u043C\u0435\u043D\u0430",   // L_CANCEL
+    L"\u041F\u0440\u0430\u0432\u0438\u043B\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B",   // M_RULES_SAVED
+    L"\u041F\u0440\u0430\u0432\u0438\u043B\u0430 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u044B, \u043F\u0435\u0440\u0435\u043F\u043E\u0434\u043A\u043B\u044E\u0447\u0430\u044E\u0441\u044C\u2026",   // M_RULES_APPLYING
+    L"\u0415\u0441\u0442\u044C \u043D\u0435\u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F: \u00AB\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C\u00BB \u0438\u043B\u0438 \u00AB\u041E\u0442\u043C\u0435\u043D\u0430\u00BB",   // M_UNSAVED
+    L"\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0438\u043B\u0438 \u043E\u0442\u043C\u0435\u043D\u0438\u0442\u0435 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F",   // M_SAVE_FIRST
     L"\u041E\u0431\u0449\u0435\u0435",   // SEC_R_GENERAL
     L"\u041E\u0441\u0442\u0430\u043B\u044C\u043D\u043E\u0439 \u0442\u0440\u0430\u0444\u0438\u043A",   // S_R_BASE
     L"\u0427\u0442\u043E \u0434\u0435\u043B\u0430\u0442\u044C \u0441 \u0442\u0440\u0430\u0444\u0438\u043A\u043E\u043C, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u043D\u0435 \u043F\u043E\u043F\u0430\u043B \u043D\u0438 \u043F\u043E\u0434 \u043E\u0434\u043D\u043E \u043F\u0440\u0430\u0432\u0438\u043B\u043E \u043D\u0438\u0436\u0435",   // D_R_BASE
@@ -733,6 +760,12 @@ static const wchar_t* const kStrRu[STR_COUNT] = {
     L"\u0441\u0435\u0440\u0432\u0435\u0440 \u043D\u0435 \u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442 \u0442\u0440\u0430\u0444\u0438\u043A (%s)",   // F_CHECK_FAIL
     L"--- \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0442\u0440\u0430\u0444\u0438\u043A\u0430: %s",   // F_LOG_CHECK
     L"\u0442\u0440\u0430\u0444\u0438\u043A \u0438\u0434\u0451\u0442 \u0447\u0435\u0440\u0435\u0437 \u0441\u0435\u0440\u0432\u0435\u0440",   // S_CHECK_OK
+    L"\u041F\u0440\u0435\u0434\u043F\u043E\u0447\u0438\u0442\u0430\u0442\u044C Hysteria2",   // S_PREFER_HY2
+    L"\u041F\u0440\u0438 \u0430\u0432\u0442\u043E\u0432\u044B\u0431\u043E\u0440\u0435 \u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043F\u043E\u0431\u0435\u0436\u0434\u0430\u0435\u0442 \u0440\u0430\u0431\u043E\u0447\u0438\u0439 \u0441\u0435\u0440\u0432\u0435\u0440 Hysteria2",   // D_PREFER_HY2
+    L"\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u043B\u0443\u0447\u0448\u0438\u0439 \u0441\u0435\u0440\u0432\u0435\u0440",   // MT_PICK_BEST
+    L"\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u044E \u0441\u0435\u0440\u0432\u0435\u0440\u044B\u2026",   // S_PICKING
+    L"\u0412\u044B\u0431\u0440\u0430\u043D \u0441\u0435\u0440\u0432\u0435\u0440: %s",   // F_PICK_DONE
+    L"\u041D\u0438 \u043E\u0434\u0438\u043D \u0441\u0435\u0440\u0432\u0435\u0440 \u043D\u0435 \u043E\u0442\u0432\u0435\u0442\u0438\u043B, \u043E\u0441\u0442\u0430\u0432\u043B\u0435\u043D \u0442\u0435\u043A\u0443\u0449\u0438\u0439",   // M_PICK_NONE
     L"\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u044B",   // S_PAGE_TITLE
     L"\u041D\u0430\u0437\u0430\u0434  (Esc)",   // T_BACK
     L"\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435",   // SEC_CONNECTION

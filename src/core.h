@@ -39,6 +39,9 @@ public:
     // deleted again as soon as the core has read it (see forgetFile()).
     bool start(HWND notify, int engine, const std::string& config, std::wstring& err, bool viaFile = false);
     void stop();               // Ctrl+C (clean shutdown: routes, filters), then kill
+    // The same on a worker thread; 'doneMsg' is posted to 'notify' when the process is
+    // gone. Returns false when there was nothing to stop (no message then).
+    bool stopAsync(HWND notify, UINT doneMsg);
     bool running() const;
     UINT runId() const { return id_; }
     int engine() const { return engine_; }

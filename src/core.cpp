@@ -12,6 +12,7 @@
 #include "platform.h"
 #include "version.h"
 #include <atomic>
+#include <mutex>
 #include <vector>
 #include <cctype>
 #include <cstdlib>
@@ -217,31 +218,67 @@ bool Runner::start(HWND notify, int engine, const std::string& config, std::wstr
     return true;
 }
 
+// Ctrl+C (clean shutdown: the core removes its routes, DNS settings and filters), then
+// kill. One at a time: attaching to a console is per process.
+static std::mutex g_ctrlc;
+
+static void stopProcess(HANDLE proc, DWORD pid) {
+    if (WaitForSingleObject(proc, 0) != WAIT_TIMEOUT) return;
+    std::lock_guard<std::mutex> lock(g_ctrlc);
+    bool sent = false;
+    if (AttachConsole(pid)) {
+        SetConsoleCtrlHandler(nullptr, TRUE);   // don't let the Ctrl+C hit us
+        sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != FALSE;
+        FreeConsole();
+    }
+    if (!sent || WaitForSingleObject(proc, 4000) != WAIT_OBJECT_0) {
+        TerminateProcess(proc, 1);
+        WaitForSingleObject(proc, 10000);   // never start the next core while this one lives
+    }
+    if (sent) {
+        Sleep(50);
+        SetConsoleCtrlHandler(nullptr, FALSE);
+    }
+}
+
 void Runner::stop() {
     if (proc_) {
-        if (WaitForSingleObject(proc_, 0) == WAIT_TIMEOUT) {
-            // Clean shutdown first: the core removes its routes, DNS settings and filters.
-            bool sent = false;
-            if (AttachConsole(pid_)) {
-                SetConsoleCtrlHandler(nullptr, TRUE);   // don't let the Ctrl+C hit us
-                sent = GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0) != FALSE;
-                FreeConsole();
-            }
-            if (!sent || WaitForSingleObject(proc_, 4000) != WAIT_OBJECT_0) {
-                TerminateProcess(proc_, 1);
-                WaitForSingleObject(proc_, 10000);   // never start the next core while this one lives
-            }
-            if (sent) {
-                Sleep(50);
-                SetConsoleCtrlHandler(nullptr, FALSE);
-            }
-        }
+        stopProcess(proc_, pid_);
         CloseHandle(proc_);
         proc_ = nullptr;
         pid_ = 0;
         ++id_;   // anything still queued from that run is now stale
     }
     forgetFile();
+}
+
+struct StopArgs { HANDLE proc; DWORD pid; HWND hwnd; UINT msg; };
+
+static DWORD WINAPI stopThread(LPVOID param) {
+    StopArgs* a = (StopArgs*)param;
+    stopProcess(a->proc, a->pid);
+    CloseHandle(a->proc);
+    PostMessageW(a->hwnd, a->msg, 0, 0);
+    delete a;
+    return 0;
+}
+
+bool Runner::stopAsync(HWND notify, UINT doneMsg) {
+    forgetFile();
+    if (!proc_) return false;
+    HANDLE p = proc_;
+    DWORD pid = pid_;
+    proc_ = nullptr;
+    pid_ = 0;
+    ++id_;
+    if (WaitForSingleObject(p, 0) != WAIT_TIMEOUT) { CloseHandle(p); return false; }   // already gone
+    StopArgs* a = new StopArgs{ p, pid, notify, doneMsg };
+    HANDLE th = CreateThread(nullptr, 0, stopThread, a, 0, nullptr);
+    if (th) { CloseHandle(th); return true; }
+    delete a;
+    stopProcess(p, pid);   // no thread: do it here
+    CloseHandle(p);
+    return false;
 }
 
 // ---------------------------------------------------------------------------
